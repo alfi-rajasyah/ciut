@@ -1,6 +1,8 @@
 //! Ciut's terminal UI. All OpenTUI code stays in this crate, so the library can be replaced.
 
+mod actions;
 mod browser;
+mod jobs;
 mod layout;
 mod line_edit;
 mod model;
@@ -8,9 +10,11 @@ mod paths;
 mod text;
 mod view;
 
-use std::{error::Error, path::PathBuf};
+use std::{cell::Cell, error::Error, path::PathBuf};
 
-use opentui::prelude::*;
+use ciut_core::{Config, Event, Queue};
+
+use opentui::prelude::{App, AppOptions, Container, Custom, Theme, Widget};
 
 use crate::{
     model::Model,
@@ -18,7 +22,7 @@ use crate::{
 };
 
 /// Runs the terminal UI until the user quits.
-pub fn run() -> Result<(), Box<dyn Error>> {
+pub fn run(config: &Config) -> Result<(), Box<dyn Error>> {
     // The convention of https://no-color.org.
     let color = std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
     let mut options = AppOptions::default().with_title("Ciut");
@@ -27,22 +31,49 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     }
     let folder = std::env::current_dir()?;
     let app = App::new(options)?;
-    build(&app, folder, color)?;
-    Ok(app.run()?)
+    let screen = build(&app, folder, config, color)?;
+    app.run()?;
+    // Closing the queue waits for jobs that cannot stop at once. The terminal is normal again, so
+    // tell the user why Ciut is not gone yet.
+    if screen.with(|screen| screen.model.jobs.active()) > 0 {
+        eprintln!("ciut: cancelling the running jobs");
+    }
+    Ok(())
 }
 
-fn build(app: &App, folder: PathBuf, color: bool) -> std::io::Result<Custom<Screen>> {
+/// Carries an event to the UI thread. A message arrives by reference, so the cell gives it away.
+struct Message(Cell<Option<Event>>);
+
+fn build(
+    app: &App,
+    folder: PathBuf,
+    config: &Config,
+    color: bool,
+) -> std::io::Result<Custom<Screen>> {
     let styles = if color {
         Styles::new(&app.theme())
     } else {
         Styles::without_color()
     };
-    let model = Model::new(folder, &text::ENGLISH)?;
+    let proxy = app.proxy();
+    let queue = Queue::new(config.workers(), move |event| {
+        // The send fails once the app has quit.
+        let _ = proxy.send(Message(Cell::new(Some(event))));
+    });
+    let model = Model::new(folder, &text::ENGLISH, config, queue)?;
     let screen = Custom::new(app, Screen::new(model, styles))
         .grow(1.0)
         .focusable(true);
     app.root().add(&screen);
     screen.focus();
+    app.on_message::<Message>({
+        let screen = screen.clone();
+        move |_, Message(event)| {
+            if let Some(event) = event.take() {
+                screen.update(|screen| screen.model.event(event));
+            }
+        }
+    });
     if color {
         let screen = screen.clone();
         app.on_theme_mode(move |cx, mode| {
@@ -56,7 +87,7 @@ fn build(app: &App, folder: PathBuf, color: bool) -> std::io::Result<Custom<Scre
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path};
+    use std::{fs, path::Path, time::Duration};
 
     use opentui::testing::TestApp;
 
@@ -74,7 +105,7 @@ mod tests {
 
     fn start(folder: &Path) -> TestApp {
         let app = TestApp::new(80, 24);
-        build(&app, folder.to_owned(), true).unwrap();
+        build(&app, folder.to_owned(), &Config::default(), true).unwrap();
         app
     }
 
@@ -93,7 +124,6 @@ mod tests {
         shows(&app, &["Invoices/", "appendix.pdf", "900 B", "Actions"]);
         assert!(!app.text().contains("notes.txt"));
 
-        app.press("down");
         app.press("enter");
         app.press("a");
         app.press("backspace");
@@ -137,6 +167,77 @@ mod tests {
         shows(&app, &["x appendix.pdf"]);
         app.click(5, 15);
         shows(&app, &["1 selected"]);
+    }
+
+    fn wait_for(app: &TestApp, part: &str) {
+        let found = app.wait_until(Duration::from_secs(10), || app.text().contains(part));
+        assert!(found, "no {part:?} in\n{}", app.text());
+    }
+
+    #[test]
+    fn compresses_files_and_shows_the_result() {
+        let folder = folder();
+        let png = folder.path().join("big.png");
+        // Without compression, so there is something to save.
+        let mut data = Vec::new();
+        let encoder = image::codecs::png::PngEncoder::new_with_quality(
+            &mut data,
+            image::codecs::png::CompressionType::Uncompressed,
+            image::codecs::png::FilterType::NoFilter,
+        );
+        let picture = image::RgbImage::from_fn(64, 64, |x, _| image::Rgb([x as u8; 3]));
+        picture.write_with_encoder(encoder).unwrap();
+        fs::write(&png, &data).unwrap();
+
+        let app = start(folder.path());
+        app.press("f");
+        app.press("f");
+        app.press("a");
+        shows(&app, &["2 selected", "Compress", "(o) Balanced"]);
+        app.press("enter");
+        wait_for(&app, "2/2 finished, 1 failed");
+        shows(&app, &["% saved", "failed", "big-compressed.png"]);
+        assert_eq!(fs::read(&png).unwrap(), data, "the original is unchanged");
+
+        app.press("home");
+        app.press("enter");
+        shows(&app, &["Saved as: "]);
+        app.press("escape");
+        app.press("c");
+        shows(&app, &["Select files, then press Enter"]);
+    }
+
+    #[test]
+    fn replaces_originals_only_after_a_yes() {
+        let folder = folder();
+        let app = start(folder.path());
+        app.press("end");
+        app.press("shift+tab");
+        app.press("shift+tab");
+        app.press("end");
+        app.press("space");
+        shows(&app, &["[x] Replace the original files"]);
+        app.press("enter");
+        app.press("enter");
+        app.paste("y");
+        shows(&app, &["You cannot undo this.", "Select files, then"]);
+        app.press("n");
+        shows(&app, &["Select files, then"]);
+        app.press("enter");
+        app.press("y");
+        wait_for(&app, "1/1 finished");
+        shows(&app, &["photo.jpg", "[ ] Replace the original files"]);
+    }
+
+    #[test]
+    fn offers_no_action_without_an_engine() {
+        let folder = folder();
+        let app = start(folder.path());
+        shows(&app, &["Select files to see actions."]);
+        app.press("down");
+        shows(&app, &["Enter run", "No action for these files yet."]);
+        app.press("enter");
+        shows(&app, &["Select files, then press Enter"]);
     }
 
     #[test]

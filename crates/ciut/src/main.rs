@@ -52,7 +52,7 @@ fn main() -> ExitCode {
 
     match cli.command {
         Some(Command::Compress(args)) => compress::run(args, &config, &log),
-        None => match ciut_tui::run() {
+        None => match ciut_tui::run(&config) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("ciut: {error}");

@@ -104,8 +104,9 @@ impl Browser {
         let folder = std::path::absolute(folder)?;
         self.all = read(&folder)?;
         self.folder = folder;
-        self.cursor = 0;
         self.apply_filters();
+        // Below the parent folder, if there is something.
+        self.move_to(1);
         Ok(())
     }
 
@@ -121,8 +122,11 @@ impl Browser {
 
     /// Reads the folder again.
     pub fn reload(&mut self) -> io::Result<()> {
-        self.all = read(&self.folder)?;
-        self.keep_cursor(Self::apply_filters);
+        let all = read(&self.folder)?;
+        self.keep_cursor(|browser| {
+            browser.all = all;
+            browser.apply_filters();
+        });
         Ok(())
     }
 
@@ -145,6 +149,15 @@ impl Browser {
     /// Moves the cursor to this path, if the list shows it.
     pub fn point_at(&mut self, path: &Path) {
         let found = self.entries().position(|entry| entry_path(entry) == path);
+        if let Some(index) = found {
+            self.cursor = index;
+        }
+    }
+
+    pub fn point_at_first_file(&mut self) {
+        let found = self
+            .entries()
+            .position(|entry| matches!(entry, Entry::File(_)));
         if let Some(index) = found {
             self.cursor = index;
         }
@@ -244,6 +257,10 @@ mod tests {
         assert_eq!(browser.cursor(), 2, "the cursor stays on b.pdf");
         browser.toggle_hidden();
         assert_eq!(labels(&browser)[1..], ["sub", ".hidden.pdf", "b.pdf"]);
+
+        fs::write(root.path().join("a.pdf"), "x").unwrap();
+        browser.reload().unwrap();
+        assert_eq!(browser.cursor(), 4, "the cursor is still on b.pdf");
 
         browser.open(root.path().join("sub")).unwrap();
         assert_eq!(browser.len(), 1);
