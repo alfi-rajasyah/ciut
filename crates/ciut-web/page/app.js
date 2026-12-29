@@ -2,14 +2,31 @@ import { TEXT } from "./text.js";
 
 const $ = (id) => document.getElementById(id);
 
-/** The values of each action. The names are those of the server. A pattern makes a text required. */
+const TIMES = [
+  { name: "start", example: "1:30" },
+  { name: "end", example: "2:45" },
+];
+/** The values of each action. The names are those of the server. The first choice is the default. */
 const FIELDS = {
   compress: [{ name: "preset", choices: ["light", "balanced", "max"] }],
   "compress-to-size": [
-    { name: "size", example: "10 MB", pattern: /^\s*\d+(\.\d+)?\s*([kmg]?b|[kmg])?\s*$/i },
+    { name: "size", example: "10 MB" },
     { name: "keep_smallest", choices: [false, true] },
   ],
   "compress-lossless": [],
+  "convert-video": [{ name: "format", choices: ["mp4", "mkv", "webm", "mov"] }],
+  "save-audio": [{ name: "format", choices: ["mp3", "aac", "opus"] }],
+  trim: [...TIMES, { name: "fast", choices: [false, true] }],
+  "to-gif": [
+    ...TIMES,
+    { name: "width", choices: ["480", "320", "640", "800"] },
+    { name: "fps", choices: ["12", "8", "15", "24"] },
+  ],
+  resize: [{ name: "new_size", example: "50%" }],
+  "convert-image": [{ name: "format", choices: ["jpg", "png", "webp", "avif"] }],
+  rotate: [{ name: "degrees", choices: ["90", "270", "180"] }],
+  crop: [{ name: "part", example: "16:9" }],
+  "remove-metadata": [],
 };
 const PARALLEL_UPLOADS = 2;
 
@@ -20,7 +37,10 @@ let nextUpload = 1;
 /** Files that the server does not have, or not completely. */
 let uploads = [];
 const unselected = new Set();
-const form = { action: "compress", values: { keep_smallest: false } };
+const form = { action: "compress", values: {} };
+for (const [action, fields] of Object.entries(FIELDS)) {
+  form.values[action] = Object.fromEntries(fields.map(({ name, choices }) => [name, choices?.[0] ?? ""]));
+}
 /** Files whose jobs did not fit in the queue yet. */
 let holding = 0;
 
@@ -59,7 +79,7 @@ events.onmessage = ({ data }) => {
   server = JSON.parse(data);
   $("offline").hidden = true;
   if (isFirst) {
-    form.values.preset = server.preset;
+    form.values.compress.preset = server.preset;
     setLanguage(localStorage.getItem("language") ?? server.language);
   } else {
     render();
@@ -163,28 +183,25 @@ $("form").onsubmit = async (event) => {
   const files = selectedFiles();
   const action = currentAction();
   if (!files.length || !action) return;
-  const job = { action };
-  for (const { name, pattern } of FIELDS[action]) {
-    job[name] = form.values[name] ?? "";
-    if (pattern && !pattern.test(job[name])) {
-      $("problem").textContent = text.invalid[name];
-      $(`field-${action}-${name}`).focus();
-      return;
-    }
-  }
+  const job = { action, ...form.values[action] };
   showProblem();
   // The next click must not run the same files again.
   for (const file of files) unselected.add(file.id);
   holding += files.length;
-  for (const file of files) {
+  for (const [index, file] of files.entries()) {
     try {
       await createJob({ file: file.id, ...job });
+      holding--;
     } catch (error) {
-      unselected.delete(file.id);
+      // The other files would have the same problem.
+      const left = files.slice(index);
+      for (const other of left) unselected.delete(other.id);
+      holding -= left.length;
       showProblem(error);
+      break;
+    } finally {
+      render();
     }
-    holding--;
-    render();
   }
 };
 
@@ -209,6 +226,8 @@ $("clear").onclick = () => {
 /** A job that is already gone needs no message. */
 const removeJob = (job) => request("DELETE", `/api/jobs/${job.id}`).catch(() => {});
 const cancelJob = (job) => request("POST", `/api/jobs/${job.id}/cancel`).catch(() => {});
+/** Only then does the saved size mean something. */
+const isCompression = (job) => job.action === "compress";
 const isFinished = (job) => job.status !== "waiting" && job.status !== "running";
 
 // Selection and form
@@ -359,43 +378,43 @@ function createAction({ id }) {
 
 function createField(action, { name, choices, example }) {
   const label = text.fields[name];
+  const values = form.values[action];
   if (!choices) {
     const input = make("input", {
       type: "text",
-      id: `field-${action}-${name}`,
       placeholder: example,
       autocomplete: "off",
-      value: form.values[name] ?? "",
+      value: values[name],
       oninput: () => {
-        form.values[name] = input.value;
+        values[name] = input.value;
         showProblem();
       },
     });
-    return make("label", { className: "field" }, make("span", {}, label), input);
+    const help = text.help[name];
+    return make("label", { className: "field" }, make("span", {}, label), input, ...(help ? [make("small", {}, help)] : []));
   }
   const options = choices.map((choice) => {
-    const [title, detail] = text.choices[choice];
+    const [title, detail] = text.choices[name]?.[choice] ?? [choice.toUpperCase()];
     const radio = make("input", {
       type: "radio",
       name: `${action}-${name}`,
-      checked: form.values[name] === choice,
-      onchange: () => (form.values[name] = choice),
+      checked: values[name] === choice,
+      onchange: () => (values[name] = choice),
     });
     const description = make("span", {}, title);
     if (detail) description.append(make("small", {}, detail));
     return make("label", { className: "check" }, radio, description);
   });
-  return make("fieldset", { className: "field" }, make("legend", {}, label), ...options);
+  // Long descriptions need a line each.
+  const className = choices.some((choice) => text.choices[name]?.[choice][1]) ? "field" : "field short";
+  return make("fieldset", { className }, make("legend", {}, label), ...options);
 }
 
 const outputBytes = (job) => job.results.reduce((sum, result) => sum + result.bytes, 0);
-const savedPercent = (before, after) => Math.round(100 - (after * 100) / before);
 
 function sizes(before, after) {
-  const saved = savedPercent(before, after);
-  // Only a conversion can be larger.
-  const suffix = saved < 0 ? "" : `, ${text.saved(saved)}`;
-  return `${formatSize(before)} → ${formatSize(after)}${suffix}`;
+  const saved = Math.round(100 - (after * 100) / before);
+  return `${formatSize(before)} → ${formatSize(after)}, ${text.saved(saved)}`;
 }
 
 function renderJobs() {
@@ -406,10 +425,11 @@ function renderJobs() {
 
   const finished = jobs.filter(isFinished);
   const done = jobs.filter((job) => job.status === "done");
+  const smaller = done.filter(isCompression);
   const parts = [text.summary(finished.length, jobs.length)];
-  if (done.length > 1) {
-    const before = done.reduce((sum, job) => sum + job.input_bytes, 0);
-    const after = done.reduce((sum, job) => sum + outputBytes(job), 0);
+  if (smaller.length > 1) {
+    const before = smaller.reduce((sum, job) => sum + job.input_bytes, 0);
+    const after = smaller.reduce((sum, job) => sum + outputBytes(job), 0);
     parts.push(sizes(before, after));
   }
   const summary = holding > 1 && finished.length < jobs.length ? text.holding(holding) : parts.join(", ");
@@ -428,7 +448,8 @@ function createJobRow() {
   const row = make("li", {}, name, buttons, state, bar);
   let shown;
   row.update = (job) => {
-    name.textContent = job.name;
+    // The name of a result also tells what was done.
+    name.textContent = job.results?.length === 1 ? job.results[0].name : job.name;
     state.textContent = describe(job);
     fill.style.width = `${barPercent(job)}%`;
     if (job.status === "running") {
@@ -439,7 +460,7 @@ function createJobRow() {
     if (shown === job.status) return;
     shown = job.status;
     row.className = job.status;
-    bar.hidden = !["waiting", "running", "done"].includes(job.status);
+    bar.hidden = isFinished(job) && !(job.status === "done" && isCompression(job));
     buttons.replaceChildren(...jobButtons(job));
     if (isFinished(job)) {
       for (const warning of job.warnings) {
@@ -455,7 +476,9 @@ function describe(job) {
     case "running":
       return text.running(job.percent);
     case "done":
-      return sizes(job.input_bytes, outputBytes(job));
+      return isCompression(job)
+        ? sizes(job.input_bytes, outputBytes(job))
+        : `${text.done}, ${formatSize(outputBytes(job))}`;
     case "failed":
       return `${text.failed}: ${errorText(job.error)}`;
     default:
@@ -466,7 +489,7 @@ function describe(job) {
 function barPercent(job) {
   if (job.status === "running") return job.percent;
   if (job.status !== "done") return 0;
-  return Math.min(100, (outputBytes(job) * 100) / job.input_bytes);
+  return (outputBytes(job) * 100) / job.input_bytes;
 }
 
 function jobButtons(job) {

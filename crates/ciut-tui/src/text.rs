@@ -776,6 +776,9 @@ fn download_error_in_indonesian(error: &DownloadError) -> String {
         DownloadError::Playlist => "alamat ini playlist, buka dulu untuk memilih video".into(),
         DownloadError::FormatUnavailable => "video ini tidak tersedia dalam format itu".into(),
         DownloadError::AlreadyRunning => "unduhan yang sama sedang berjalan".into(),
+        DownloadError::NotPublic => {
+            "alamat ini mengarah ke jaringan privat, dan itu tidak diizinkan di sini".into()
+        }
         DownloadError::Network => "koneksi ke situs gagal, coba lagi untuk melanjutkan".into(),
         DownloadError::YtDlp(detail) => format!(
             "{detail}\nyt-dlp versi baru mungkin mengatasi ini: {}",
