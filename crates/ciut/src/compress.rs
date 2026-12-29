@@ -3,6 +3,7 @@ use std::process::ExitCode;
 use ciut_core::{
     Config, Error, FileKind, Log, Mode, Preset,
     av::{CompressAudio, CompressVideo, VideoCodec},
+    parse_size,
 };
 
 use crate::{av::parse_bitrate, files::Files};
@@ -16,6 +17,24 @@ pub struct Args {
     #[arg(short, long)]
     preset: Option<Preset>,
 
+    /// Lose nothing, for formats such as PNG and WebP
+    #[arg(long, conflicts_with = "preset")]
+    lossless: bool,
+
+    /// Largest size of each result, such as 200KB or 2MB
+    #[arg(
+        short,
+        long,
+        value_name = "SIZE",
+        value_parser = parse_size,
+        conflicts_with_all = ["preset", "lossless"]
+    )]
+    target: Option<u64>,
+
+    /// If the target size is not possible, save the smallest possible result
+    #[arg(long, requires = "target")]
+    keep_smallest: bool,
+
     /// Only for video: h264, h265, or av1
     #[arg(long)]
     codec: Option<VideoCodec>,
@@ -24,7 +43,7 @@ pub struct Args {
     #[arg(
         long,
         value_parser = parse_bitrate,
-        conflicts_with_all = ["preset", "codec"],
+        conflicts_with_all = ["preset", "lossless", "target", "codec"],
     )]
     bitrate: Option<u32>,
 
@@ -34,7 +53,16 @@ pub struct Args {
 }
 
 pub fn run(args: Args, config: &Config, log: &Log) -> ExitCode {
-    let mode = Mode::Preset(args.preset.unwrap_or(config.preset));
+    let mode = if let Some(bytes) = args.target {
+        Mode::Target {
+            bytes,
+            keep_smallest: args.keep_smallest,
+        }
+    } else if args.lossless {
+        Mode::Lossless
+    } else {
+        Mode::Preset(args.preset.unwrap_or(config.preset))
+    };
     let (codec, bitrate) = (args.codec, args.bitrate);
     args.files.run(
         "compress",

@@ -152,6 +152,9 @@ fn rejects_invalid_arguments_with_code_2() {
         &["compress", "a.jpg", "--preset", "tiny"],
         &["compress", "a.jpg", "b.jpg", "-o", "c.jpg"],
         &["compress", "a.jpg", "-o", "c.jpg", "--in-place"],
+        &["compress", "a.jpg", "--target", "small"],
+        &["compress", "a.jpg", "--target", "1MB", "--lossless"],
+        &["compress", "a.jpg", "--keep-smallest"],
     ] {
         assert_eq!(code(&sandbox.ciut(args)), 2, "{args:?}");
     }
@@ -202,12 +205,30 @@ fn stronger_presets_make_smaller_jpgs() {
 fn compresses_a_png_without_loss() {
     let sandbox = Sandbox::new();
     let input = sandbox.write("chart.png", &png());
-    let output = sandbox.ciut(&["compress", "chart.png", "--out", "small/new"]);
+    let output = sandbox.ciut(&["compress", "chart.png", "--lossless", "--out", "small/new"]);
     assert_eq!(code(&output), 0, "{output:?}");
     let result = sandbox.path("small/new/chart-compressed.png");
     assert!(size(&result) < size(&input));
     let result = image::load_from_memory(&fs::read(result).unwrap()).unwrap();
     assert_eq!(result.to_rgb8(), picture().to_rgb8());
+}
+
+#[test]
+fn compresses_to_a_target_size() {
+    let sandbox = Sandbox::new();
+    sandbox.write("photo.jpg", &jpg());
+    let output = sandbox.ciut(&["compress", "photo.jpg", "--target", "9KB"]);
+    assert_eq!(code(&output), 0, "{output:?}");
+    assert!(size(&sandbox.path("photo-compressed.jpg")) <= 9000);
+
+    let impossible = ["compress", "photo.jpg", "-t", "10B", "-o", "tiny.jpg"];
+    let output = sandbox.ciut(&impossible);
+    assert_eq!(code(&output), 4);
+    assert!(!sandbox.path("tiny.jpg").exists());
+    let output = sandbox.ciut(&[&impossible[..], &["--keep-smallest"]].concat());
+    assert_eq!(code(&output), 0);
+    assert!(sandbox.path("tiny.jpg").exists());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("warning"));
 }
 
 #[test]

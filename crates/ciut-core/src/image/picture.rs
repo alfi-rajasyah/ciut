@@ -18,6 +18,8 @@ pub(super) struct Picture {
     pub cicp: Option<(u16, u16)>,
     /// Metadata segments of a JPG file, which also include `icc`, `exif`, and `xmp`.
     pub jpeg: Option<super::jpeg::Extras>,
+    /// Chunks of a PNG file, which also include `icc`, `exif`, and `xmp`.
+    pub png: Option<Vec<([u8; 4], Vec<u8>)>>,
     /// The pixels are exactly the ones that the author saved.
     pub from_lossless: bool,
 }
@@ -41,6 +43,7 @@ impl Picture {
             xmp: None,
             cicp: None,
             jpeg: None,
+            png: None,
             from_lossless: false,
         }
     }

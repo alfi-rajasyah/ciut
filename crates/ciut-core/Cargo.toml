@@ -13,12 +13,13 @@ publish.workspace = true
 av1oxide = "=0.6.2"
 bytemuck = "1.25.2"
 humantime = "2.4.0"
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "webp"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 jpeg-encoder = "0.7.1"
 # Not the C library: its symbols clash with the libjpeg in qpdf.
 mozjpeg-rs = "0.10.0"
 oxipng = { version = "10.2.1", default-features = false, features = ["parallel"] }
 process-wrap = { version = "11.1.0", default-features = false, features = ["std", "process-group", "job-object"] }
+quantizr = "1.4.3"
 # Without its "asm" feature, which needs NASM.
 ravif = { version = "0.13.0", default-features = false, features = ["threading"] }
 rgb = "0.8.52"
@@ -34,7 +35,7 @@ zune-jpeg = "0.5.19"
 
 [dev-dependencies]
 av1oxide-image = "0.2.1"
-image = { version = "0.25.10", default-features = false, features = ["bmp", "png", "tiff"] }
+image = { version = "0.25.10", default-features = false, features = ["bmp", "tiff"] }
 
 [lints]
 workspace = true
