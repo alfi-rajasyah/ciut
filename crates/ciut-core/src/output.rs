@@ -336,7 +336,7 @@ fn shorten(stem: &OsStr, max_bytes: usize) -> OsString {
 }
 
 /// Makes a name from an untrusted source safe on all three operating systems.
-pub(crate) fn safe_stem(text: &str) -> String {
+pub fn safe_stem(text: &str) -> String {
     let replaced: String = text
         .chars()
         .map(|c| match c {
