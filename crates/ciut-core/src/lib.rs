@@ -24,14 +24,14 @@ mod queue;
 mod size;
 
 pub use compress::compress;
-pub use config::{Config, ConfigError, Language, Theme};
+pub use config::{Config, ConfigError, Language, SavedPreset, Theme, WebConfig};
 pub use doctor::{Tool, ToolCheck, ToolState, check_tools};
 pub use error::{Error, Result};
 pub use file_kind::FileKind;
 pub use job::{CancelToken, Context, Job, Outcome, Report, Task};
 pub use log::{Log, LogValue};
 pub use mode::Mode;
-pub use output::{Destination, Output, OutputFile};
+pub use output::{Destination, Output, OutputFile, safe_stem};
 pub use paths::config_file;
 pub use preset::Preset;
 pub use queue::{Event, EventKind, JobId, Queue};

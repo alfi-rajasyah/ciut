@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 ciut-core = { path = "crates/ciut-core" }
 ciut-tui = { path = "crates/ciut-tui" }
+ciut-web = { path = "crates/ciut-web" }
 clap = { version = "4.6", features = ["derive"] }
 # Exact pin: OpenTUI is pre-1.0, and the crate must match the native library
 # version in scripts/fetch-opentui.sh.

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Ciut</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <h1 aria-label="Ciut"><span>C</span><span>i</span><span>u</span><span>t</span></h1>
+    <button type="button" id="language" class="quiet"></button>
+  </header>
+  <main>
+    <p id="offline" role="alert" hidden data-text="offline"></p>
+
+    <label id="drop">
+      <input type="file" id="picker" multiple>
+      <strong data-text="drop"></strong>
+      <span id="accepted"></span>
+    </label>
+
+    <div id="work" hidden>
+      <section aria-labelledby="files-title">
+        <div class="title">
+          <h2 id="files-title" data-text="files"></h2>
+          <label class="check"><input type="checkbox" id="select-all"> <span data-text="selectAll"></span></label>
+        </div>
+        <ul id="files"></ul>
+      </section>
+
+      <form id="form" aria-labelledby="form-title" novalidate>
+        <h2 id="form-title" data-text="action"></h2>
+        <p id="no-action"></p>
+        <div id="actions"></div>
+        <p id="problem" role="alert"></p>
+        <button id="run" class="main"></button>
+      </form>
+    </div>
+
+    <section id="results" aria-labelledby="results-title" hidden>
+      <div class="title">
+        <h2 id="results-title" data-text="results"></h2>
+        <p id="summary" role="status"></p>
+        <a id="download-all" class="button" href="/api/results.zip" download data-text="downloadAll"></a>
+        <button type="button" id="clear" class="quiet" data-text="clear"></button>
+      </div>
+      <ul id="jobs"></ul>
+    </section>
+  </main>
+  <footer><p data-text="privacy"></p></footer>
+</body>
+</html>

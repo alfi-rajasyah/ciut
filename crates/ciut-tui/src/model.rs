@@ -3,8 +3,9 @@
 use std::{io, path::PathBuf, sync::Arc};
 
 use ciut_core::{
-    Config, ConfigError, Event, FileKind, Log, Preset, Queue, Theme, ToolCheck,
+    Config, ConfigError, Event, FileKind, Log, Preset, Queue, SavedPreset, Theme, ToolCheck,
     download::{DownloadUrl, Found},
+    pdf::Metadata,
 };
 use opentui::input::{KeyCode, KeyEvent};
 
@@ -15,7 +16,7 @@ use crate::{
     download::{Dialog, LookUp, Request, Step},
     jobs::{Item, Jobs},
     line_edit::{LineEdit, is_plain},
-    params::{self, Params},
+    params::{self, Params, preset_action},
     paths,
     text::Text,
 };
@@ -36,9 +37,18 @@ pub enum Focus {
     Queue,
 }
 
+/// A row of the Actions panel.
+#[derive(Clone, Copy)]
+pub enum Choice {
+    Action(Action),
+    /// The position in [`Model::saved`].
+    Saved(usize),
+}
+
 #[derive(Clone)]
 pub enum Question {
     ReplaceOriginals(Action, Run),
+    DeletePreset(SavedPreset),
     Quit,
 }
 
@@ -94,6 +104,7 @@ pub struct Model {
     /// The presets, then the choice to replace the originals.
     pub option_cursor: usize,
     pub options: Options,
+    pub saved: Vec<SavedPreset>,
     pub jobs: Jobs,
     pub focus: Focus,
     pub overlay: Option<Overlay>,
@@ -124,6 +135,7 @@ impl Model {
                 in_place: false,
                 output_dir: config.output_dir,
             },
+            saved: config.saved_presets,
             jobs: Jobs::new(setup.queue, setup.log),
             focus: Focus::Files,
             overlay: None,
@@ -147,6 +159,26 @@ impl Model {
             _ if !self.selection.is_empty() => self.selection.clone(),
             Some(Entry::File(file)) => vec![file.clone()],
             _ => Vec::new(),
+        }
+    }
+
+    /// The actions for the files, then the saved presets for them.
+    pub fn choices(&self) -> Vec<Choice> {
+        let files = self.targets();
+        let actions = Action::for_files(&files).into_iter().map(Choice::Action);
+        let saved = self.saved.iter().enumerate().filter_map(|(index, preset)| {
+            preset_action(preset)?
+                .supports_all(&files)
+                .then_some(Choice::Saved(index))
+        });
+        actions.chain(saved).collect()
+    }
+
+    /// The saved preset at the cursor of the Actions panel.
+    pub fn current_saved(&self) -> Option<&SavedPreset> {
+        match self.choices().get(self.action_cursor) {
+            Some(&Choice::Saved(index)) => self.saved.get(index),
+            _ => None,
         }
     }
 
@@ -216,7 +248,7 @@ impl Model {
                 _ => line.key(key),
             },
             Some(Overlay::Find(find)) => {
-                let commands = Command::find(find.query.text(), self.text);
+                let commands = Command::find(find.query.text(), self.text, &self.saved);
                 match key.code {
                     KeyCode::Escape => self.overlay = None,
                     KeyCode::Up => find.cursor = find.cursor.saturating_sub(1),
@@ -255,6 +287,18 @@ impl Model {
                 params::Step::Run(action, run) => {
                     self.overlay = None;
                     self.confirm_run(action, run);
+                }
+                params::Step::Save(preset) => {
+                    if self.saved.iter().any(|other| other.name == preset.name) {
+                        params.problem = Some(self.text.preset_exists);
+                    } else {
+                        params.name = None;
+                        self.notice = Some(Notice {
+                            text: format!("{}: {}", self.text.preset_saved, preset.name),
+                            is_error: false,
+                        });
+                        self.save(move |config| config.saved_presets.push(preset.clone()));
+                    }
                 }
             },
             None => self.main_key(key),
@@ -332,7 +376,6 @@ impl Model {
             KeyCode::Escape if self.focus != Focus::Files => self.focus = Focus::Files,
             _ => match self.focus {
                 Focus::Files => self.files_key(key.code),
-                Focus::Actions if key.code == KeyCode::Enter => self.request_run(),
                 Focus::Options => match key.code {
                     KeyCode::Char(' ') => self.choose_option(),
                     KeyCode::Enter => self.request_run(),
@@ -346,7 +389,14 @@ impl Model {
                     }
                     _ => {}
                 },
-                Focus::Actions => {}
+                Focus::Actions => match key.code {
+                    KeyCode::Enter => self.request_run(),
+                    KeyCode::Char('x') | KeyCode::Delete => {
+                        let question = self.current_saved().cloned().map(Question::DeletePreset);
+                        self.overlay = question.map(Overlay::Confirm);
+                    }
+                    _ => {}
+                },
             },
         }
     }
@@ -399,7 +449,7 @@ impl Model {
             }
             Focus::Files => self.browser.move_to(index),
             Focus::Actions => {
-                let count = Action::for_files(&self.targets()).len();
+                let count = self.choices().len();
                 self.action_cursor = index.min(count.saturating_sub(1));
             }
             Focus::Options => self.option_cursor = index.min(Preset::ALL.len()),
@@ -413,7 +463,7 @@ impl Model {
         self.focus = panel;
         let len = match panel {
             Focus::Files => self.list_len(),
-            Focus::Actions => Action::for_files(&self.targets()).len(),
+            Focus::Actions => self.choices().len(),
             Focus::Options => Preset::ALL.len() + 1,
             Focus::Queue => self.jobs.items.len(),
         };
@@ -457,6 +507,7 @@ impl Model {
     fn command(&mut self, command: Command) {
         match command {
             Command::Run(action) => self.request_run_of(action),
+            Command::RunSaved(index) => self.request_run_of_saved(index),
             Command::UsePreset(preset) => {
                 self.options.preset = preset;
                 self.option_cursor = preset as usize;
@@ -499,10 +550,12 @@ impl Model {
             output_dir: self.options.output_dir.take(),
             theme: self.theme,
             language: self.text.language,
+            saved_presets: std::mem::take(&mut self.saved),
             ..Config::default()
         };
         change(&mut config);
         self.options.output_dir = config.output_dir;
+        self.saved = config.saved_presets;
         self.theme = config.theme;
         self.text = Text::of(config.language);
         if let Err(error) = (self.save_settings)(&change) {
@@ -525,9 +578,10 @@ impl Model {
 
     /// Runs the action under the cursor of the Actions panel.
     fn request_run(&mut self) {
-        let actions = Action::for_files(&self.targets());
-        match actions.get(self.action_cursor).or(actions.first()) {
-            Some(&action) => self.request_run_of(action),
+        let choices = self.choices();
+        match choices.get(self.action_cursor).or(choices.first()) {
+            Some(&Choice::Action(action)) => self.request_run_of(action),
+            Some(&Choice::Saved(index)) => self.request_run_of_saved(index),
             None => self.report_no_action(),
         }
     }
@@ -535,11 +589,36 @@ impl Model {
     fn request_run_of(&mut self, action: Action) {
         if !Action::for_files(&self.targets()).contains(&action) {
             self.report_no_action();
-        } else if let Some(params) = Params::new(action, self.text) {
+        } else if let Some(mut params) = Params::new(action, self.text) {
+            // Of a locked file, or of several files, the dialog shows nothing.
+            if action == Action::EditMetadata
+                && let [file] = &self.targets()[..]
+                && let Ok(metadata) = Metadata::read(&file.path, None)
+            {
+                params.fill_metadata(metadata, self.text);
+            }
             self.overlay = Some(Overlay::Params(params));
         } else if let Ok(run) = action.run(&[], self.text) {
             self.confirm_run(action, run);
         }
+    }
+
+    /// Runs the preset at once, or opens the dialog if its values do not work.
+    fn request_run_of_saved(&mut self, index: usize) {
+        let Some(mut params) = Params::restore(&self.saved[index], self.text) else {
+            return;
+        };
+        if !params.action.supports_all(&self.targets()) {
+            self.report_no_action();
+            return;
+        }
+        if params.problem.is_none() {
+            match params.action.run(&params.list, self.text) {
+                Ok(run) => return self.confirm_run(params.action, run),
+                Err(problem) => params.problem = Some(problem),
+            }
+        }
+        self.overlay = Some(Overlay::Params(params));
     }
 
     fn confirm_run(&mut self, action: Action, run: Run) {
@@ -565,6 +644,9 @@ impl Model {
     fn confirmed(&mut self, question: Question) {
         match question {
             Question::ReplaceOriginals(action, run) => self.run(action, run),
+            Question::DeletePreset(preset) => {
+                self.save(move |config| config.saved_presets.retain(|other| *other != preset));
+            }
             Question::Quit => self.quit = true,
         }
     }

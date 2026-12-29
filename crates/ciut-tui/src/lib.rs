@@ -446,6 +446,96 @@ mod tests {
     }
 
     #[test]
+    fn saves_runs_and_deletes_a_preset() {
+        let folder = folder();
+        let app = start(folder.path());
+        app.press("end");
+        app.press("/");
+        app.type_text("resize");
+        app.press("enter");
+        app.press("ctrl+s");
+        shows(&app, &["Type 50%"]);
+        app.type_text("50%");
+        app.press("ctrl+s");
+        app.type_text("Half");
+        shows(&app, &["Preset name", "Half", "Enter save"]);
+        app.press("enter");
+        shows(&app, &["Preset saved: Half"]);
+        // The same name again, and back to the files.
+        app.press("ctrl+s");
+        app.type_text("Half");
+        app.press("enter");
+        shows(&app, &["A preset with this name already exists."]);
+        app.press("escape");
+        app.press("escape");
+
+        app.press("tab");
+        app.press("end");
+        shows(&app, &["Half", "x delete preset"]);
+        app.press("enter");
+        // The photo is not real, so the job fails.
+        wait_for(&app, "1 failed");
+
+        app.press("escape");
+        app.press("tab");
+        app.press("end");
+        app.press("x");
+        shows(&app, &["Delete this preset?", "Half"]);
+        app.press("y");
+        assert!(!app.text().contains("Half"), "{}", app.text());
+    }
+
+    #[test]
+    fn changes_the_password_and_the_metadata_of_a_pdf() {
+        let folder = tempfile::tempdir().unwrap();
+        let locked = include_bytes!("../tests/data/locked.pdf");
+        fs::write(folder.path().join("a.pdf"), locked).unwrap();
+        let app = start(folder.path());
+        let open = |name: &str, action: &str| {
+            app.press("escape");
+            app.press("o");
+            app.type_text(name);
+            app.press("enter");
+            app.press("/");
+            app.type_text(action);
+            app.press("enter");
+        };
+        open("a.pdf", "remove the password");
+        app.type_text("rahasia");
+        assert!(!app.text().contains("rahasia"));
+        app.press("enter");
+        wait_for(&app, "done  a-unlocked.pdf");
+
+        open("a-unlocked.pdf", "view or edit");
+        app.press("enter");
+        shows(&app, &["Nothing has changed."]);
+        app.type_text("Rapat");
+        app.press("enter");
+        wait_for(&app, "done  a-unlocked-edited.pdf");
+        open("a-unlocked-edited.pdf", "view or edit");
+        shows(&app, &["Rapat", "Changed"]);
+        app.press("escape");
+        app.press("u");
+
+        open("a-unlocked.pdf", "add a password");
+        app.type_text("one ");
+        app.press("down");
+        app.type_text("one");
+        app.press("enter");
+        shows(&app, &["The two passwords are different."]);
+        app.type_text(" ");
+        // A password must not go into the settings.
+        app.press("ctrl+s");
+        assert!(!app.text().contains("Preset name"));
+        app.press("enter");
+        wait_for(&app, "done  a-unlocked-protected.pdf");
+        assert!(
+            ciut_core::pdf::needs_password(&folder.path().join("a-unlocked-protected.pdf"))
+                .unwrap()
+        );
+    }
+
+    #[test]
     fn joins_pdfs_and_asks_for_a_password() {
         let folder = tempfile::tempdir().unwrap();
         // Four empty pages with the password "rahasia".
@@ -523,14 +613,13 @@ mod tests {
     fn offers_no_action_without_an_engine() {
         let folder = folder();
         fs::write(folder.path().join("scan.bmp"), "x").unwrap();
+        fs::write(folder.path().join("song.mp3"), "x").unwrap();
         let app = start(folder.path());
         shows(&app, &["Select files to see actions."]);
-        // No action fits both a PDF and an image.
-        app.press("down");
+        // No action fits both a song and a BMP image.
+        app.press("end");
         app.press("space");
-        for _ in 0..2 {
-            app.press("down");
-        }
+        app.press("up");
         app.press("space");
         shows(&app, &["2 selected", "No action for these files yet."]);
         app.press("enter");
