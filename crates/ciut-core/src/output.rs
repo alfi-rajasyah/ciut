@@ -70,6 +70,16 @@ impl OutputFile {
         Ok(fs::metadata(&self.temp)?.len())
     }
 
+    /// Moves the content of `path` here.
+    pub(crate) fn take(&mut self, path: &Path) -> io::Result<()> {
+        if fs::rename(path, &self.temp).is_ok() {
+            return Ok(());
+        }
+        // Some versions of Windows cannot replace a file that is open.
+        io::copy(&mut File::open(path)?, &mut self.file)?;
+        fs::remove_file(path)
+    }
+
     fn commit(self) -> Result<Output> {
         let Self {
             file,
@@ -210,13 +220,25 @@ impl Plan {
         })
     }
 
+    pub(crate) fn folder(&self) -> &Path {
+        match &self.place {
+            Place::Folder(folder) => folder,
+            Place::File(path) | Place::Replace(path) => match path.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => parent,
+                _ => Path::new("."),
+            },
+        }
+    }
+
     pub(crate) fn create(
         &self,
-        input: Option<&PathBuf>,
+        named_after: Option<&Path>,
         suffix: &str,
         extension: &str,
     ) -> Result<OutputFile> {
-        let stem = input.and_then(|path| path.file_stem()).unwrap_or_default();
+        let stem = named_after
+            .and_then(|path| path.file_stem())
+            .unwrap_or_default();
         let stem = if suffix.is_empty() {
             stem.to_owned()
         } else {
@@ -314,7 +336,7 @@ fn shorten(stem: &OsStr, max_bytes: usize) -> OsString {
 }
 
 /// Makes a name from an untrusted source safe on all three operating systems.
-fn safe_stem(text: &str) -> String {
+pub(crate) fn safe_stem(text: &str) -> String {
     let replaced: String = text
         .chars()
         .map(|c| match c {

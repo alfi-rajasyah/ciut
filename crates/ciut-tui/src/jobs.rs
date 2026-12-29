@@ -92,6 +92,8 @@ impl Jobs {
                 }
             }
             EventKind::Progress(percent) => item.state = State::Running(percent),
+            // Only downloads have a speed.
+            EventKind::Speed(_) => {}
             EventKind::Warning(message) => item.warnings.push(message),
             EventKind::Finished(outcome) => {
                 self.log.outcome(item.action.id(), &outcome);
