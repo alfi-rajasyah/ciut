@@ -13,8 +13,8 @@ use std::{
 use ciut_core::{
     Destination, Error, EventKind, Job, Mode, Outcome, Preset, Queue, Result,
     av::{
-        AudioFormat, CompressAudio, CompressVideo, ConvertAudio, ConvertVideo, VideoCodec,
-        VideoFormat,
+        AudioFormat, CompressAudio, CompressVideo, ConvertAudio, ConvertVideo, TimeRange, ToGif,
+        Trim, VideoCodec, VideoFormat,
     },
 };
 use serde_json::Value;
@@ -144,6 +144,13 @@ fn assert_near(actual: f64, expected: f64) {
 
 fn size(path: &Path) -> u64 {
     fs::metadata(path).unwrap().len()
+}
+
+fn range(start: f64, end: f64) -> TimeRange {
+    TimeRange {
+        start: Duration::from_secs_f64(start),
+        end: Some(Duration::from_secs_f64(end)),
+    }
 }
 
 fn target(bytes: u64) -> Mode {
@@ -303,6 +310,52 @@ fn keeps_subtitles_and_all_audio_tracks() {
 }
 
 #[test]
+fn trims_exactly() {
+    let Some(folder) = Folder::new() else { return };
+    let input = folder.video("a.mp4");
+    let trim = |input: &Path, fast| {
+        let options = Trim {
+            range: range(0.5, 1.5),
+            fast,
+        };
+        done(options.job(input.to_owned(), BESIDE))
+    };
+    let exact = trim(&input, false);
+    assert_eq!(exact, folder.path("a-trimmed.mp4"));
+    assert_near(seconds(&exact), 1.0);
+    assert_eq!(codecs(&trim(&input, true)), ["h264", "aac"]);
+    for name in ["b.mp3", "c.m4a", "d.wav", "e.flac", "f.opus"] {
+        let input = folder.make(name, &[TONE], &[]);
+        assert_near(seconds(&trim(&input, false)), 1.0);
+    }
+    let late = Trim {
+        range: range(5.0, 6.0),
+        fast: false,
+    };
+    assert_eq!(error(late.job(input, BESIDE)).code(), "invalid_options");
+}
+
+#[test]
+fn a_part_keeps_sound_and_picture_together() {
+    let Some(folder) = Folder::new() else { return };
+    for name in ["a.mp4", "b.mkv"] {
+        // All frames depend on the first one, so the sound is copied from the middle of a group.
+        let mut options = FAST_H264.to_vec();
+        options.extend(["-g", "600", "-c:a", "aac"]);
+        let input = folder.make(name, &[PICTURE, TONE], &options);
+        let options = Trim {
+            range: range(1.2, 1.8),
+            fast: false,
+        };
+        let info = probe(&done(options.job(input, BESIDE)));
+        for stream in info["streams"].as_array().unwrap() {
+            let start = stream["start_time"].as_str().unwrap().parse().unwrap();
+            assert_near(start, 0.0);
+        }
+    }
+}
+
+#[test]
 fn saves_the_sound_of_a_video() {
     let Some(folder) = Folder::new() else { return };
     let input = folder.video("a.mp4");
@@ -397,6 +450,24 @@ fn uses_the_chosen_bitrate() {
 }
 
 #[test]
+fn makes_a_gif() {
+    let Some(folder) = Folder::new() else { return };
+    let input = folder.video("a.mp4");
+    let options = ToGif {
+        range: range(0.5, 1.5),
+        width: 200,
+        fps: 10,
+    };
+    let output = done(options.job(input, BESIDE));
+    assert_eq!(output, folder.path("a.gif"));
+    let info = probe(&output);
+    assert_eq!(info["streams"][0]["codec_name"], "gif");
+    assert_eq!(info["streams"][0]["width"], 200);
+    assert_eq!(info["streams"][0]["avg_frame_rate"], "10/1");
+    assert_near(seconds(&output), 1.0);
+}
+
+#[test]
 fn stops_when_cancelled() {
     let Some(folder) = Folder::new() else { return };
     let long = "testsrc2=s=1280x720:r=30:d=60";
@@ -458,6 +529,7 @@ fn needs_a_fitting_extension() {
     let unsupported = |job: Result<Job>| matches!(job, Err(Error::Unsupported));
     let video = CompressVideo::default();
     assert!(unsupported(video.job("a.mp3".into(), BESIDE)));
+    assert!(unsupported(ToGif::default().job("a.jpg".into(), BESIDE)));
     let audio = CompressAudio::default();
     assert!(unsupported(audio.job("a.mp4".into(), BESIDE)));
 }
