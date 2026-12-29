@@ -25,7 +25,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Make files smaller. Supports JPG and PNG.
+    /// Make files smaller. Supports JPG, PNG, WebP, and AVIF.
     Compress(compress::Args),
 }
 
