@@ -24,6 +24,8 @@ pub struct Config {
     pub output_dir: Option<PathBuf>,
     /// Number of jobs that run at the same time.
     pub jobs: Option<NonZeroUsize>,
+    /// Whether the user has seen [`download::REMINDER`](crate::download::REMINDER).
+    pub download_reminder_seen: bool,
     /// Colors of the terminal UI.
     pub theme: Theme,
     /// Language of the terminal UI.
@@ -142,6 +144,10 @@ impl Config {
         if new.jobs != old.jobs {
             let jobs = new.jobs.map(|jobs| Value::from(jobs.get() as i64));
             set(&mut document, "jobs", jobs);
+        }
+        if new.download_reminder_seen != old.download_reminder_seen {
+            let seen = Value::from(new.download_reminder_seen);
+            set(&mut document, "download_reminder_seen", Some(seen));
         }
         if new.theme != old.theme {
             set(&mut document, "theme", Some(new.theme.name().into()));
@@ -287,11 +293,13 @@ mod tests {
             config.preset = Preset::Light;
             config.language = Language::Indonesian;
             config.jobs = None;
+            config.download_reminder_seen = true;
         })
         .unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "# mine\npreset = \"light\" # small\noutput_dir = \"~/out\"\nlanguage = \"id\"\n"
+            "# mine\npreset = \"light\" # small\noutput_dir = \"~/out\"\n\
+             download_reminder_seen = true\nlanguage = \"id\"\n"
         );
         assert_eq!(Config::load_from(&path).unwrap(), config);
         assert_eq!(fs::read_dir(folder.path().join("new")).unwrap().count(), 1);

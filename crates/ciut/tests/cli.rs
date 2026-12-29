@@ -1,5 +1,5 @@
 use std::{
-    fs,
+    env, fs,
     io::Cursor,
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -29,17 +29,21 @@ impl Sandbox {
     }
 
     fn ciut(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
         let home = self.path("home");
-        Command::new(env!("CARGO_BIN_EXE_ciut"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ciut"));
+        command
             .args(args)
             .current_dir(self.0.path())
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", home.join("config"))
             .env("XDG_STATE_HOME", home.join("state"))
             .env("APPDATA", home.join("config"))
-            .env("LOCALAPPDATA", home.join("state"))
-            .output()
-            .unwrap()
+            .env("LOCALAPPDATA", home.join("state"));
+        command
     }
 
     fn config_file(&self) -> &'static str {
@@ -315,4 +319,44 @@ fn report_has_errors_but_no_names() {
     assert!(!text.contains("secret"), "{text}");
     // Without a terminal, nothing is saved.
     assert_eq!(fs::read_dir(sandbox.0.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn download_checks_its_options_first() {
+    let sandbox = Sandbox::new();
+    let url = "https://example.com/video";
+    for args in [
+        &["ftp://example.com/video"][..],
+        &["--", "--exec=calc"],
+        &[url, "--quality", "big"],
+        &[url, "--audio-only", "--format", "mkv"],
+        &[url, "--format", "mp3", "--quality", "720p"],
+        &[url, "-o", "video.mkv", "--format", "mp4"],
+        &[url, "-o", "video.mp4", "--subs", "en"],
+        &[url, "--items", "3-1"],
+    ] {
+        let args = [&["download"], args].concat();
+        assert_eq!(code(&sandbox.ciut(&args)), 2, "{args:?}");
+    }
+}
+
+#[test]
+fn download_explains_a_missing_program() {
+    let sandbox = Sandbox::new();
+    // Windows also finds the library of OpenTUI with this variable, so it cannot be empty.
+    let path = env::var_os("PATH").unwrap_or_default();
+    let folders = env::split_paths(&path).filter(|folder| {
+        !["yt-dlp", "yt-dlp.exe"]
+            .iter()
+            .any(|name| folder.join(name).exists())
+    });
+    let path = env::join_paths(folders).unwrap();
+    let url = "https://example.com/secret";
+    for info in [&[][..], &["--info"]] {
+        let args = [&["download", url], info].concat();
+        let output = sandbox.command(&args).env("PATH", &path).output().unwrap();
+        assert_eq!(code(&output), 3, "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("To install it"));
+    }
+    assert!(!sandbox.log().contains("secret"));
 }

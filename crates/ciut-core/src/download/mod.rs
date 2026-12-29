@@ -15,7 +15,8 @@ pub use inspect::{Entry, Found, Playlist, Quality, Subtitle, Video, inspect};
 pub use task::{AudioFormat, Download, Format, Placement, Subtitles};
 pub use url::DownloadUrl;
 
-/// Show this before the first download.
+/// Show this before the first download, and then set
+/// [`download_reminder_seen`](crate::Config::download_reminder_seen).
 pub const REMINDER: &str = "Download only content that you are allowed to download.";
 
 /// Where to find one video.
