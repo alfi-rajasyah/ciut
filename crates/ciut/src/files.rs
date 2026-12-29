@@ -45,16 +45,11 @@ impl Files {
         let files = without_duplicates(self.files);
         let destination = if in_place {
             Destination::InPlace
-        } else if let Some(file) = self.output {
-            if files.len() > 1 {
-                eprintln!("ciut: --output needs a single input file, use --out for a folder");
-                return ExitCode::from(exit::INVALID_ARGUMENTS);
-            }
-            Destination::File(file)
-        } else if let Some(folder) = self.out.or_else(|| config.output_dir.clone()) {
-            Destination::Folder(folder)
+        } else if self.output.is_some() && files.len() > 1 {
+            eprintln!("ciut: --output needs a single input file, use --out for a folder");
+            return ExitCode::from(exit::INVALID_ARGUMENTS);
         } else {
-            Destination::BesideInput
+            destination(self.output, self.out, config)
         };
         let items = files
             .into_iter()
@@ -70,6 +65,17 @@ impl Files {
             json: self.json,
         };
         run::run(items, &options, Interrupt::listen(), log)
+    }
+}
+
+/// Where to save, from the values of `--output` and `--out`.
+pub fn destination(file: Option<PathBuf>, folder: Option<PathBuf>, config: &Config) -> Destination {
+    if let Some(file) = file {
+        Destination::File(file)
+    } else if let Some(folder) = folder.or_else(|| config.output_dir.clone()) {
+        Destination::Folder(folder)
+    } else {
+        Destination::BesideInput
     }
 }
 

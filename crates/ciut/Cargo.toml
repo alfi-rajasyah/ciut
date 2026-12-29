@@ -14,6 +14,7 @@ ciut-tui.workspace = true
 clap.workspace = true
 # `termination` also covers a closed terminal window.
 ctrlc = { version = "3.5.4", features = ["termination"] }
+rpassword = "8.0.0"
 serde_json = "1.0.157"
 wild = "2.2.1"
 
@@ -22,4 +23,5 @@ workspace = true
 
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+qpdf = "0.4.0"
 tempfile = "3.27.0"
