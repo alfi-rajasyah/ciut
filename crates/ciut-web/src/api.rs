@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use tokio::{fs::File, io::AsyncWriteExt, time::timeout};
 use tokio_util::io::ReaderStream;
 
-use crate::{access, action::Action, error::Refused, store::App, zip};
+use crate::{access, action::Action, download::NewDownload, error::Refused, store::App, zip};
 
 /// An upload that sends nothing for this long has ended, for example because the Wi-Fi is gone.
 const UPLOAD_SILENCE: Duration = Duration::from_secs(60);
@@ -60,12 +60,28 @@ pub fn router(app: Arc<App>) -> Router {
             ),
         )
         .route(
+            "/common.js",
+            asset(
+                "text/javascript; charset=utf-8",
+                include_str!("../page/common.js"),
+            ),
+        )
+        .route(
+            "/download.js",
+            asset(
+                "text/javascript; charset=utf-8",
+                include_str!("../page/download.js"),
+            ),
+        )
+        .route(
             "/icon.svg",
             asset("image/svg+xml", include_str!("../page/icon.svg")),
         )
         .route("/api/events", get(events))
         .route("/api/files", post(upload))
         .route("/api/files/{id}", delete(remove_file))
+        .route("/api/look-up", post(look_up))
+        .route("/api/downloads", post(create_download))
         .route("/api/jobs", post(create_job))
         .route("/api/jobs/{id}", delete(remove_job))
         .route("/api/jobs/{id}/cancel", post(cancel_job))
@@ -141,6 +157,21 @@ struct NewJob {
 
 async fn create_job(State(app): Shared, Json(new): Json<NewJob>) -> Result<Json<Value>> {
     let id = app.create_job(new.file, &new.action)?;
+    Ok(Json(json!({ "id": id })))
+}
+
+#[derive(Deserialize)]
+struct Address {
+    url: String,
+}
+
+/// Tells what is at an address. This can take many seconds.
+async fn look_up(State(app): Shared, Json(Address { url }): Json<Address>) -> Result<Json<Value>> {
+    Ok(Json(app.look_up()?.run(&url).await?))
+}
+
+async fn create_download(State(app): Shared, Json(new): Json<NewDownload>) -> Result<Json<Value>> {
+    let id = app.create_download(&new)?;
     Ok(Json(json!({ "id": id })))
 }
 

@@ -27,6 +27,10 @@ pub struct Args {
     /// Largest file that the page accepts, such as 500MB
     #[arg(long, value_name = "SIZE", value_parser = parse_size)]
     max_upload: Option<u64>,
+
+    /// Let the page download videos with yt-dlp, but never from this computer or its network
+    #[arg(long)]
+    allow_download: bool,
 }
 
 pub fn run(args: Args, config: &Config, log: &Arc<Log>) -> ExitCode {
@@ -39,6 +43,7 @@ pub fn run(args: Args, config: &Config, log: &Arc<Log>) -> ExitCode {
         limits,
         preset: config.preset,
         language: config.language,
+        allow_download: args.allow_download,
     };
     let server = match Server::bind(options, Arc::clone(log)) {
         Ok(server) => server,

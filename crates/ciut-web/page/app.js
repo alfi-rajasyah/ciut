@@ -1,6 +1,5 @@
-import { TEXT } from "./text.js";
-
-const $ = (id) => document.getElementById(id);
+import { $, errorText, formatSize, make, offline, request, setText, text } from "./common.js";
+import { renderDownload, setUpDownloads } from "./download.js";
 
 const TIMES = [
   { name: "start", example: "1:30" },
@@ -32,7 +31,6 @@ const PARALLEL_UPLOADS = 2;
 
 /** What the server knows, from its last event. */
 let server;
-let text = TEXT.en;
 let nextUpload = 1;
 /** Files that the server does not have, or not completely. */
 let uploads = [];
@@ -46,33 +44,6 @@ let holding = 0;
 
 // Server
 
-class ServerError extends Error {
-  constructor({ code, message }) {
-    super(message);
-    this.code = code;
-  }
-}
-/** Translates when it is shown, so it follows the language. */
-function errorText(error) {
-  const translation = text.errors[error.code] ?? error.message;
-  return typeof translation === "function" ? translation(formatSize(error.smallest)) : translation;
-}
-const offline = () => new ServerError({ code: "offline" });
-
-async function request(method, path, body) {
-  const response = await fetch(path, {
-    method,
-    headers: body && { "content-type": "application/json" },
-    body: body && JSON.stringify(body),
-  }).catch(() => {
-    throw offline();
-  });
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({ code: "unknown", message: response.statusText }));
-    throw new ServerError(error);
-  }
-}
-
 const events = new EventSource("/api/events");
 events.onmessage = ({ data }) => {
   const isFirst = !server;
@@ -80,6 +51,7 @@ events.onmessage = ({ data }) => {
   $("offline").hidden = true;
   if (isFirst) {
     form.values.compress.preset = server.preset;
+    if (server.downloads) setUpDownloads(createJobs);
     setLanguage(localStorage.getItem("language") ?? server.language);
   } else {
     render();
@@ -183,32 +155,42 @@ $("form").onsubmit = async (event) => {
   const files = selectedFiles();
   const action = currentAction();
   if (!files.length || !action) return;
-  const job = { action, ...form.values[action] };
+  const options = { action, ...form.values[action] };
   showProblem();
   // The next click must not run the same files again.
   for (const file of files) unselected.add(file.id);
-  holding += files.length;
-  for (const [index, file] of files.entries()) {
-    try {
-      await createJob({ file: file.id, ...job });
-      holding--;
-    } catch (error) {
-      // The other files would have the same problem.
-      const left = files.slice(index);
-      for (const other of left) unselected.delete(other.id);
-      holding -= left.length;
-      showProblem(error);
-      break;
-    } finally {
-      render();
-    }
-  }
+  const left = files.map((file) => file.id);
+  const jobs = files.map((file) => ({ file: file.id, ...options }));
+  await createJobs("/api/jobs", jobs, () => left.shift()).catch((error) => {
+    for (const id of left) unselected.delete(id);
+    showProblem(error);
+  });
+  render();
 };
 
-async function createJob(job) {
+/** Creates one job after the other, and waits while the queue is full. */
+async function createJobs(path, jobs, onCreated = () => {}) {
+  holding += jobs.length;
+  let left = jobs.length;
+  try {
+    for (const job of jobs) {
+      await createJob(path, job);
+      onCreated();
+      holding--;
+      left--;
+      render();
+    }
+  } finally {
+    // The other jobs would have the same problem.
+    holding -= left;
+    render();
+  }
+}
+
+async function createJob(path, job) {
   for (;;) {
     try {
-      return await request("POST", "/api/jobs", job);
+      return await request("POST", path, job);
     } catch (error) {
       if (error.code !== "queue_full") throw error;
       await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -254,42 +236,27 @@ function currentAction() {
 }
 
 $("language").onclick = () => {
-  const language = text === TEXT.en ? "id" : "en";
+  const language = document.documentElement.lang === "en" ? "id" : "en";
   localStorage.setItem("language", language);
   setLanguage(language);
 };
 
 function setLanguage(language) {
-  text = TEXT[language] ?? TEXT.en;
-  document.documentElement.lang = text === TEXT.id ? "id" : "en";
+  setText(language);
+  document.documentElement.lang = text.language;
   for (const element of document.querySelectorAll("[data-text]")) {
     element.textContent = text[element.dataset.text];
   }
   $("language").textContent = text.other;
-  $("language").lang = text === TEXT.id ? "en" : "id";
+  $("language").lang = text.language === "id" ? "en" : "id";
   $("accepted").textContent = text.accepted(formatSize(server.max_upload).replace(".0", ""));
   // These elements keep the texts that they were created with.
   for (const id of ["files", "jobs", "actions"]) $(id).replaceChildren();
+  renderDownload();
   render();
 }
 
 // Drawing
-
-/** Creates an element. Properties in `data` keep their names, and children can be text. */
-function make(tag, data = {}, ...children) {
-  const element = Object.assign(document.createElement(tag), data);
-  element.append(...children);
-  return element;
-}
-
-/** Sizes as in the rest of Ciut: powers of 1000 and one decimal. */
-function formatSize(bytes) {
-  if (bytes < 1000) return `${bytes} B`;
-  for (const unit of ["KB", "MB", "GB"]) {
-    bytes /= 1000;
-    if (bytes < 999.95 || unit === "GB") return `${bytes.toFixed(1)} ${unit}`;
-  }
-}
 
 /** Keeps one child for each item, so focus and animations survive an update. */
 function updateList(list, items, create) {
