@@ -351,6 +351,7 @@ dependencies = [
  "crc32fast",
  "fast_image_resize",
  "fax 0.3.0",
+ "getrandom 0.4.4",
  "hayro-jpeg2000",
  "humantime",
  "image",
