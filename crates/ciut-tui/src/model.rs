@@ -9,12 +9,13 @@ use ciut_core::{
 use opentui::input::{KeyCode, KeyEvent};
 
 use crate::{
-    actions::{Action, Options},
+    actions::{Action, Options, Run},
     browser::{self, Browser, Entry, File},
     commands::Command,
     download::{Dialog, LookUp, Request, Step},
     jobs::Jobs,
     line_edit::{LineEdit, is_plain},
+    params::{self, Params},
     paths,
     text::Text,
 };
@@ -37,7 +38,7 @@ pub enum Focus {
 
 #[derive(Clone, Copy)]
 pub enum Question {
-    ReplaceOriginals(Action),
+    ReplaceOriginals(Action, Run),
     Quit,
 }
 
@@ -51,6 +52,7 @@ pub enum Overlay {
     /// `None` while the check runs.
     Doctor(Option<Vec<ToolCheck>>),
     Download(Dialog),
+    Params(Params),
 }
 
 #[derive(Default)]
@@ -237,6 +239,14 @@ impl Model {
                 Step::LookUp(url) => self.start_lookup(url),
                 Step::Submit(downloads) => self.start_downloads(downloads),
             },
+            Some(Overlay::Params(params)) => match params.key(key, self.text) {
+                params::Step::Stay => {}
+                params::Step::Close => self.overlay = None,
+                params::Step::Run(action, run) => {
+                    self.overlay = None;
+                    self.confirm_run(action, run);
+                }
+            },
             None => self.main_key(key),
         }
     }
@@ -247,6 +257,7 @@ impl Model {
             Some(Overlay::OpenPath(line)) => line.insert(text),
             Some(Overlay::Find(find)) => find.query.insert(text),
             Some(Overlay::Download(dialog)) => dialog.paste(text),
+            Some(Overlay::Params(params)) => params.paste(text),
             // Dropped text must not answer a question.
             Some(Overlay::Confirm(_)) => {}
             _ => {
@@ -514,10 +525,18 @@ impl Model {
     fn request_run_of(&mut self, action: Action) {
         if !Action::for_files(&self.targets()).contains(&action) {
             self.report_no_action();
-        } else if self.options.in_place {
-            self.overlay = Some(Overlay::Confirm(Question::ReplaceOriginals(action)));
+        } else if let Some(params) = Params::new(action, self.text) {
+            self.overlay = Some(Overlay::Params(params));
+        } else if let Ok(run) = action.run(&[], self.text) {
+            self.confirm_run(action, run);
+        }
+    }
+
+    fn confirm_run(&mut self, action: Action, run: Run) {
+        if self.options.in_place && run.can_replace() {
+            self.overlay = Some(Overlay::Confirm(Question::ReplaceOriginals(action, run)));
         } else {
-            self.run(action);
+            self.run(action, run);
         }
     }
 
@@ -535,16 +554,16 @@ impl Model {
 
     fn confirmed(&mut self, question: Question) {
         match question {
-            Question::ReplaceOriginals(action) => self.run(action),
+            Question::ReplaceOriginals(action, run) => self.run(action, run),
             Question::Quit => self.quit = true,
         }
     }
 
-    fn run(&mut self, action: Action) {
+    fn run(&mut self, action: Action, run: Run) {
         let files = self.targets();
         for file in &files {
             self.jobs
-                .run(action, file.name(), action.job(file, &self.options));
+                .run(action, file.name(), run.job(file, &self.options));
         }
         self.selection.clear();
         self.shows_selection = false;

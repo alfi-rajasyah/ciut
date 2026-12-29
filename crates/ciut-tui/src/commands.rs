@@ -110,7 +110,7 @@ mod tests {
         );
         let bahasa = Command::find("bahasa indo", &ENGLISH);
         assert_eq!(bahasa, [Command::UseLanguage(Language::Indonesian)]);
-        assert_eq!(Command::find("kompres", &INDONESIAN).len(), 1);
+        assert_eq!(Command::find("kompres", &INDONESIAN).len(), 3);
         assert_eq!(Command::find("", &ENGLISH).len(), Command::all().count());
         assert!(Command::find("nothing like this", &ENGLISH).is_empty());
     }

@@ -52,6 +52,10 @@ impl Item {
         matches!(self.state, State::Finished(_))
     }
 
+    pub fn is_compression(&self) -> bool {
+        matches!(self.work, Work::Run(action) if action.is_compression())
+    }
+
     /// A download that stopped continues where it was.
     pub fn can_retry(&self) -> bool {
         let stopped = matches!(
@@ -65,7 +69,7 @@ impl Item {
 #[derive(Default)]
 pub struct Totals {
     pub failed: usize,
-    /// Only of the jobs that made a file smaller, so not of downloads.
+    /// Only of the jobs that compressed a file.
     pub input_bytes: u64,
     pub output_bytes: u64,
 }
@@ -216,7 +220,7 @@ impl Jobs {
         let mut totals = Totals::default();
         for item in &self.items {
             match &item.state {
-                State::Finished(Outcome::Done(report)) if report.input_bytes > 0 => {
+                State::Finished(Outcome::Done(report)) if item.is_compression() => {
                     totals.input_bytes += report.input_bytes;
                     totals.output_bytes += report.output_bytes();
                 }

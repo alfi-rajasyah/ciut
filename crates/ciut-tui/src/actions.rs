@@ -2,13 +2,30 @@
 
 use std::path::PathBuf;
 
-use ciut_core::{Destination, Job, Preset, Result};
+use ciut_core::{
+    Destination, FileKind, Job, Mode, Preset, Result,
+    av::{
+        AudioFormat, ConvertAudio, ConvertVideo, TimeRange, ToGif, Trim, VideoFormat, parse_time,
+    },
+    compress, parse_size,
+};
 
-use crate::{browser::File, text::Text};
+use crate::{browser::File, params::Param, text::Text};
+
+const GIF_WIDTHS: [u32; 4] = [480, 320, 640, 800];
+const GIF_WIDTH_NAMES: &[&str] = &["480 px", "320 px", "640 px", "800 px"];
+const GIF_RATES: [u32; 4] = [12, 8, 15, 24];
+const GIF_RATE_NAMES: &[&str] = &["12", "8", "15", "24"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Compress,
+    CompressToSize,
+    CompressLossless,
+    ConvertVideo,
+    SaveAudio,
+    Trim,
+    ToGif,
 }
 
 pub struct Options {
@@ -18,20 +35,56 @@ pub struct Options {
     pub output_dir: Option<PathBuf>,
 }
 
-impl Options {
-    fn destination(&self) -> Destination {
-        if self.in_place {
+/// An action with all its values.
+#[derive(Clone, Copy)]
+pub enum Run {
+    /// With the preset of the options.
+    Compress,
+    /// To a size, or without loss.
+    CompressWith(Mode),
+    ConvertVideo(ConvertVideo),
+    SaveAudio(ConvertAudio),
+    Trim(Trim),
+    ToGif(ToGif),
+}
+
+impl Run {
+    /// Whether the result can take the place of the original.
+    pub fn can_replace(&self) -> bool {
+        matches!(self, Self::Compress | Self::CompressWith(_))
+    }
+
+    /// Only looks at the name of the file.
+    pub fn job(&self, file: &File, options: &Options) -> Result<Job> {
+        let destination = if options.in_place && self.can_replace() {
             Destination::InPlace
-        } else if let Some(folder) = &self.output_dir {
+        } else if let Some(folder) = &options.output_dir {
             Destination::Folder(folder.clone())
         } else {
             Destination::BesideInput
+        };
+        let input = file.path.clone();
+        match *self {
+            Self::Compress => compress(input, options.preset, destination),
+            Self::CompressWith(mode) => compress(input, mode, destination),
+            Self::ConvertVideo(task) => task.job(input, destination),
+            Self::SaveAudio(task) => task.job(input, destination),
+            Self::Trim(task) => task.job(input, destination),
+            Self::ToGif(task) => task.job(input, destination),
         }
     }
 }
 
 impl Action {
-    pub const ALL: [Self; 1] = [Self::Compress];
+    pub const ALL: [Self; 7] = [
+        Self::Compress,
+        Self::CompressToSize,
+        Self::CompressLossless,
+        Self::ConvertVideo,
+        Self::SaveAudio,
+        Self::Trim,
+        Self::ToGif,
+    ];
 
     /// The actions that work on every one of these files.
     pub fn for_files(files: &[File]) -> Vec<Self> {
@@ -44,32 +97,180 @@ impl Action {
     pub fn name(self, text: &Text) -> &'static str {
         match self {
             Self::Compress => text.compress,
+            Self::CompressToSize => text.compress_to_size,
+            Self::CompressLossless => text.compress_lossless,
+            Self::ConvertVideo => text.convert_video,
+            Self::SaveAudio => text.save_audio,
+            Self::Trim => text.trim,
+            Self::ToGif => text.to_gif,
         }
     }
 
     /// The name in the CLI and the log.
     pub fn id(self) -> &'static str {
         match self {
-            Self::Compress => "compress",
+            Self::Compress | Self::CompressToSize | Self::CompressLossless => "compress",
+            Self::ConvertVideo => "convert",
+            Self::SaveAudio => "audio",
+            Self::Trim => "trim",
+            Self::ToGif => "gif",
         }
+    }
+
+    /// Whether a smaller result is the goal, so that the saved size means something.
+    pub fn is_compression(self) -> bool {
+        matches!(
+            self,
+            Self::Compress | Self::CompressToSize | Self::CompressLossless
+        )
     }
 
     fn supports(self, file: &File) -> bool {
         match self {
-            // Creating a job does not read the file.
-            Self::Compress => {
-                let preset = Preset::default();
-                ciut_core::compress(file.path.clone(), preset, Destination::BesideInput).is_ok()
+            Self::Compress | Self::CompressToSize => {
+                // Creating a job does not read the file.
+                let destination = Destination::BesideInput;
+                compress(file.path.clone(), Preset::default(), destination).is_ok()
+            }
+            Self::CompressLossless => {
+                let extension = file.path.extension().unwrap_or_default();
+                let lossless = ["png", "webp", "wav", "flac"];
+                lossless
+                    .iter()
+                    .any(|other| extension.eq_ignore_ascii_case(other))
+            }
+            Self::SaveAudio | Self::Trim => {
+                matches!(file.kind, FileKind::Video | FileKind::Audio)
+            }
+            Self::ConvertVideo | Self::ToGif => file.kind == FileKind::Video,
+        }
+    }
+
+    /// The values to ask for, in the order that [`Action::run`] reads them.
+    pub fn params(self, text: &Text) -> Vec<Param> {
+        let start = || Param::text(text.start, text.start_example);
+        let end = || Param::text(text.end, text.end_example);
+        match self {
+            Self::Compress | Self::CompressLossless => Vec::new(),
+            Self::CompressToSize => vec![
+                Param::text(text.largest_size, "10 MB"),
+                Param::choice(text.if_too_large, text.if_too_large_choices),
+            ],
+            Self::ConvertVideo => {
+                vec![Param::choice(text.format, &["MP4", "MKV", "WebM", "MOV"])]
+            }
+            Self::SaveAudio => {
+                vec![Param::choice(text.format, &["MP3", "AAC (M4A)", "Opus"])]
+            }
+            Self::Trim => vec![start(), end(), Param::choice(text.cut, text.cut_choices)],
+            Self::ToGif => vec![
+                start(),
+                end(),
+                Param::choice(text.width, GIF_WIDTH_NAMES),
+                Param::choice(text.frames, GIF_RATE_NAMES),
+            ],
+        }
+    }
+
+    /// Reads the values from [`Action::params`], or tells the user what is wrong.
+    pub fn run(self, params: &[Param], text: &Text) -> std::result::Result<Run, &'static str> {
+        Ok(match (self, params) {
+            (Self::CompressToSize, [size, too_large]) => Run::CompressWith(Mode::Target {
+                bytes: parse_size(size.typed()).map_err(|_| text.invalid_size)?,
+                keep_smallest: too_large.index() == 1,
+            }),
+            (Self::CompressLossless, _) => Run::CompressWith(Mode::Lossless),
+            (Self::ConvertVideo, [format]) => Run::ConvertVideo(ConvertVideo {
+                format: VideoFormat::ALL[format.index()],
+                codec: None,
+            }),
+            (Self::SaveAudio, [format]) => Run::SaveAudio(ConvertAudio {
+                format: AudioFormat::ALL[format.index()],
+                bitrate: None,
+            }),
+            (Self::Trim, [start, end, cut]) => {
+                let range = range(start, end, text)?;
+                if range == TimeRange::default() {
+                    return Err(text.no_range);
+                }
+                Run::Trim(Trim {
+                    range,
+                    fast: cut.index() == 1,
+                })
+            }
+            (Self::ToGif, [start, end, width, fps]) => Run::ToGif(ToGif {
+                range: range(start, end, text)?,
+                width: GIF_WIDTHS[width.index()],
+                fps: GIF_RATES[fps.index()],
+            }),
+            _ => Run::Compress,
+        })
+    }
+}
+
+/// An empty start or end means that of the file.
+fn range(start: &Param, end: &Param, text: &Text) -> std::result::Result<TimeRange, &'static str> {
+    let time = |param: &Param| match param.typed() {
+        "" => Ok(None),
+        typed => parse_time(typed).map(Some).map_err(|_| text.invalid_time),
+    };
+    let (start, end) = (time(start)?.unwrap_or_default(), time(end)?);
+    if end.is_some_and(|end| end <= start) {
+        return Err(text.end_before_start);
+    }
+    Ok(TimeRange { start, end })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::{ENGLISH, INDONESIAN};
+
+    #[test]
+    fn every_action_creates_jobs_for_the_files_it_supports() {
+        let options = Options {
+            preset: Preset::default(),
+            in_place: true,
+            output_dir: None,
+        };
+        for text in [&ENGLISH, &INDONESIAN] {
+            for action in Action::ALL {
+                let mut params = action.params(text);
+                for param in &mut params {
+                    if let crate::params::Value::Text { line, .. } = &mut param.value {
+                        line.insert(if param.label == text.end { "2" } else { "1" });
+                    }
+                }
+                let run = action.run(&params, text).unwrap();
+                for name in ["a.mp4", "a.mp3", "a.jpg", "a.png", "a.flac", "a.pdf"] {
+                    let file = File {
+                        path: name.into(),
+                        kind: FileKind::from_path(name.as_ref()).unwrap(),
+                        bytes: 1,
+                    };
+                    if action.supports(&file) {
+                        assert!(run.job(&file, &options).is_ok(), "{action:?} {name}");
+                    }
+                }
             }
         }
     }
 
-    /// One job for each file.
-    pub fn job(self, file: &File, options: &Options) -> Result<Job> {
-        match self {
-            Self::Compress => {
-                ciut_core::compress(file.path.clone(), options.preset, options.destination())
-            }
+    #[test]
+    fn choices_match_their_values() {
+        let names = VideoFormat::ALL.map(VideoFormat::name);
+        assert_eq!(names, ["mp4", "mkv", "webm", "mov"]);
+        let names = AudioFormat::ALL.map(AudioFormat::name);
+        assert_eq!(names, ["mp3", "aac", "opus"]);
+        for (width, name) in GIF_WIDTHS.iter().zip(GIF_WIDTH_NAMES) {
+            assert_eq!(format!("{width} px"), *name);
         }
+        for (rate, name) in GIF_RATES.iter().zip(GIF_RATE_NAMES) {
+            assert_eq!(rate.to_string(), *name);
+        }
+        assert_eq!(
+            (GIF_WIDTHS[0], GIF_RATES[0]),
+            (ToGif::default().width, ToGif::default().fps)
+        );
     }
 }
