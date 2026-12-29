@@ -13,6 +13,7 @@
 | --- | --- |
 | `crates/ciut-core` | Jobs, engines, and file handling. No UI dependencies |
 | `crates/ciut-tui` | Terminal UI. The only crate that may use OpenTUI |
+| `crates/ciut-web` | The web page for `ciut serve`, and its server |
 | `crates/ciut` | The `ciut` binary and its CLI |
 | `corpus` | Rules for the test files |
 

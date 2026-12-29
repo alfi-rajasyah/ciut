@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 ciut-core.workspace = true
 ciut-tui.workspace = true
+ciut-web.workspace = true
 clap.workspace = true
 # `termination` also covers a closed terminal window.
 ctrlc = { version = "3.5.4", features = ["termination"] }

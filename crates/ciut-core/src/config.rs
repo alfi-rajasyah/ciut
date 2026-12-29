@@ -1,7 +1,7 @@
 use std::{
     fs,
     io::{self, Write},
-    num::NonZeroUsize,
+    num::{NonZeroU32, NonZeroUsize},
     path::{Path, PathBuf},
     thread,
 };
@@ -9,7 +9,7 @@ use std::{
 use serde::{Deserialize, Deserializer, de::Error as _};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value};
 
-use crate::{Preset, paths};
+use crate::{Preset, parse_size, paths};
 
 /// The settings in `config.toml`. Every setting is optional.
 ///
@@ -28,10 +28,44 @@ pub struct Config {
     pub download_reminder_seen: bool,
     /// Colors of the terminal UI.
     pub theme: Theme,
-    /// Language of the terminal UI.
+    /// Language of the terminal UI and the web page.
     pub language: Language,
+    /// Settings of the web page, in the `[web]` table.
+    pub web: WebConfig,
     /// Actions that the user saved with their values.
     pub saved_presets: Vec<SavedPreset>,
+}
+
+/// Limits that keep the web page from filling the disk or blocking the computer.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WebConfig {
+    pub port: u16,
+    /// Largest file that the page accepts, in bytes. The file has a text such as `500MB`.
+    #[serde(deserialize_with = "size")]
+    pub max_upload: u64,
+    /// Largest total of all sent files and results, in bytes.
+    #[serde(deserialize_with = "size")]
+    pub max_storage: u64,
+    /// Number of jobs that run at the same time.
+    pub jobs: NonZeroUsize,
+    /// Number of jobs that can wait.
+    pub queue: usize,
+    /// Longest time for one job.
+    pub job_minutes: NonZeroU32,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self {
+            port: 8080,
+            max_upload: 500_000_000,
+            max_storage: 5_000_000_000,
+            jobs: NonZeroUsize::new(2).expect("not zero"),
+            queue: 20,
+            job_minutes: NonZeroU32::new(30).expect("not zero"),
+        }
+    }
 }
 
 /// An action with its values, under a name that the user chose.
@@ -275,6 +309,10 @@ fn folder<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<PathBuf>,
         .ok_or_else(|| D::Error::custom("expected an absolute path or a path that starts with ~/"))
 }
 
+fn size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    parse_size(&String::deserialize(deserializer)?).map_err(D::Error::custom)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,6 +339,13 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_web_settings() {
+        let web = load("[web]\nmax_upload = \"2GB\"\nqueue = 5").unwrap().web;
+        assert_eq!((web.max_upload, web.queue), (2_000_000_000, 5));
+        assert_eq!(web.port, 8080);
+    }
+
+    #[test]
     fn names_the_wrong_line() {
         for wrong in [
             "preset = \"tiny\"",
@@ -309,6 +354,7 @@ mod tests {
             "typo = 1",
             "theme = \"pink\"",
             "jobs = ",
+            "web = { max_upload = \"big\" }",
         ] {
             let error = load(&format!("# comment\n{wrong}"))
                 .unwrap_err()
