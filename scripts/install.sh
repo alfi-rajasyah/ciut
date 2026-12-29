@@ -20,6 +20,7 @@ main() {
     url=$repository/releases/latest/download
   fi
 
+  name=ciut-$(platform)
   need curl
   need tar
   if [ -n "${CIUT_INSTALL_DIR:-}" ]; then
@@ -32,7 +33,6 @@ main() {
     /*) ;;
     *) folder=$PWD/$folder ;;
   esac
-  name=ciut-$(platform)
 
   temporary=$(mktemp -d)
   trap 'rm -rf "$temporary"' EXIT
