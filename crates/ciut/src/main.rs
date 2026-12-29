@@ -1,5 +1,6 @@
 mod av;
 mod compress;
+mod convert;
 mod doctor;
 mod download;
 mod files;
@@ -32,6 +33,8 @@ struct Cli {
 enum Command {
     /// Make images, videos, and audio files smaller.
     Compress(compress::Args),
+    /// Change the format of video and audio files.
+    Convert(convert::Args),
     /// Save the part of a video or audio file between two times.
     Trim(av::TrimArgs),
     /// Make an animated GIF from a video.
@@ -68,6 +71,7 @@ fn run(command: Option<Command>, log: Arc<Log>) -> Result<ExitCode, ConfigError>
     let config = Config::load();
     Ok(match command {
         Some(Command::Compress(args)) => compress::run(args, &config?, &log),
+        Some(Command::Convert(args)) => convert::run(args, &config?, &log),
         Some(Command::Trim(args)) => av::trim(args, &config?, &log),
         Some(Command::Gif(args)) => av::gif(args, &config?, &log),
         Some(Command::Audio(args)) => av::audio(args, &config?, &log),
