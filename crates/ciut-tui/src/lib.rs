@@ -494,10 +494,17 @@ mod tests {
     #[test]
     fn offers_no_action_without_an_engine() {
         let folder = folder();
+        fs::write(folder.path().join("scan.bmp"), "x").unwrap();
         let app = start(folder.path());
         shows(&app, &["Select files to see actions."]);
+        // No action fits both a PDF and an image.
         app.press("down");
-        shows(&app, &["Enter run", "No action for these files yet."]);
+        app.press("space");
+        for _ in 0..2 {
+            app.press("down");
+        }
+        app.press("space");
+        shows(&app, &["2 selected", "No action for these files yet."]);
         app.press("enter");
         shows(&app, &["Select files, then press Enter"]);
     }

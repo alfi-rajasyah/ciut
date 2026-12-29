@@ -7,12 +7,13 @@ Linux, macOS, and Windows. Files are processed on your own computer. *Ciut*
 means "to shrink" in Indonesian.
 
 > **Status:** early development, with no release yet. Images, video, audio, and
-> downloads work from the command line.
+> downloads work from the command line. PDFs can only be compressed so far.
 
 ```sh
 ciut compress photo.jpg                       # saves photo-compressed.jpg
 ciut compress photos/*.jpg -p max --out small # light, balanced, or max
-ciut compress photo.jpg --target 200KB        # or --lossless, for PNG and WebP
+ciut compress photo.jpg --target 200KB        # or --lossless, for PDF, PNG, and WebP
+ciut compress scan.pdf                        # text stays text
 ciut compress photo.jpg --json                # for scripts
 ciut convert photo.tif --to webp              # or jpg, png, avif
 ciut resize photo.jpg --to 1920               # or 50%, 800x, 800x600
@@ -42,8 +43,9 @@ Ciut never overwrites a file, unless you use `--in-place`.
 
 ## Build from source
 
-You need [Rust](https://rustup.rs), a C compiler, `bash`, `curl`, and `unzip`.
-On Windows, use the MSVC toolchain and Git Bash, which includes the last three.
+You need [Rust](https://rustup.rs), a C++ compiler, libclang (part of
+[LLVM](https://llvm.org)), `bash`, `curl`, and `unzip`. On Windows, use the MSVC
+toolchain and Git Bash, which includes the last three.
 
 ```sh
 bash scripts/fetch-opentui.sh

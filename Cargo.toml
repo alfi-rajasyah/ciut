@@ -33,6 +33,8 @@ strip = "symbols"
 # The generic code of the codecs is compiled in this crate.
 ciut-core = { opt-level = 2, debug-assertions = true, overflow-checks = true }
 av1oxide.opt-level = 3
+fast_image_resize.opt-level = 3
+jbig2enc-rust.opt-level = 3
 jpeg-encoder.opt-level = 3
 mozjpeg-rs.opt-level = 3
 oxipng.opt-level = 3
