@@ -112,7 +112,7 @@ pub fn audio(args: AudioArgs, config: &Config, log: &Log) -> ExitCode {
 }
 
 /// Reads a bitrate such as `192k` or `192`, in kilobits per second.
-fn parse_bitrate(text: &str) -> Result<u32, &'static str> {
+pub fn parse_bitrate(text: &str) -> Result<u32, &'static str> {
     let number = text.trim_end_matches(['k', 'K']);
     match number.parse() {
         Ok(kilobits @ 8..=512) => Ok(kilobits * 1000),
