@@ -179,6 +179,8 @@ h3 { margin: 0; font-size: 1rem; overflow-wrap: anywhere }
 @media (max-width: 44rem) {
   #work { grid-template-columns: minmax(0, 1fr); gap: 1.5rem }
   #files li { flex-wrap: wrap; column-gap: .75rem; row-gap: 0 }
+  #files li:has(.up:not([hidden])) .check { flex-basis: 100% }
+  #files li:has(.up:not([hidden])) .size { margin: 0 auto 0 1.75rem }
   #files .error { order: 1; width: 100%; padding: 0 0 .75rem 1.75rem }
   #results .title h2 { width: 100% }
   #summary { width: 100% }

@@ -25,7 +25,6 @@ const FIELDS = {
   "convert-image": [{ name: "format", choices: ["jpg", "png", "webp", "avif"] }],
   rotate: [{ name: "degrees", choices: ["90", "270", "180"] }],
   crop: [{ name: "part", example: "16:9" }],
-  "remove-metadata": [],
   "merge-pdf": [],
   "split-pdf": [
     { name: "by", choices: ["every", "ranges"] },
@@ -44,6 +43,7 @@ const FIELDS = {
     { name: "allow_copy", choices: [true, false] },
   ],
   "unlock-pdf": [],
+  "remove-metadata": [],
 };
 const PARALLEL_UPLOADS = 2;
 
@@ -328,7 +328,7 @@ function createFile(first) {
   const state = make("span", { className: "size" });
   const remove = make("button", { type: "button", className: "quiet", ariaLabel: text.removeName(first.name) }, text.remove);
   const name = make("span", { className: "name" }, first.name);
-  const up = make("button", { type: "button", className: "quiet", ariaLabel: text.moveUpName(first.name) }, text.moveUp);
+  const up = make("button", { type: "button", className: "quiet up", ariaLabel: text.moveUpName(first.name) }, text.moveUp);
   up.onclick = () => {
     moveUp(first.id);
     // The browser drops the focus when the row moves.
