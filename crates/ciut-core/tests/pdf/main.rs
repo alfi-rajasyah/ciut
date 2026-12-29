@@ -1,6 +1,7 @@
 //! Tests of the PDF engine. All files are made here, so no document is needed.
 
 mod compress;
+mod pages;
 
 use std::{
     fs,

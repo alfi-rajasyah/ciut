@@ -47,6 +47,15 @@ pub(super) fn open(path: &Path, password: Option<&Password>) -> Result<QPdf> {
     check_open(result, password)
 }
 
+/// Whether the file only opens with a password, so that a user interface can ask for it.
+pub fn needs_password(path: &Path) -> Result<bool> {
+    match open(path, None) {
+        Ok(_) => Ok(false),
+        Err(Error::PasswordRequired) => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
 fn check_open(result: qpdf::Result<QPdf>, password: Option<&Password>) -> Result<QPdf> {
     let pdf = result.map_err(|e| match error(e) {
         Error::WrongPassword if password.is_none() => Error::PasswordRequired,
@@ -139,22 +148,39 @@ pub(super) fn verify(
     cx: &Context<'_>,
     output: &OutputFile,
     password: Option<&Password>,
-    pages: u32,
+    pages: usize,
     input_is_clean: impl FnOnce() -> bool,
 ) -> Result<()> {
+    if !check(output, password, pages, input_is_clean)? {
+        warn_about_damage(cx);
+    }
+    Ok(())
+}
+
+/// Reads the result again. Returns false if it has damage that the input had too.
+pub(super) fn check(
+    output: &OutputFile,
+    password: Option<&Password>,
+    pages: usize,
+    input_is_clean: impl FnOnce() -> bool,
+) -> Result<bool> {
     let result = open(output.path(), password)?;
-    if result.get_num_pages().map_err(error)? != pages {
+    if result.get_num_pages().map_err(error)? as usize != pages {
         return Err(Error::Failed(
             "the result has the wrong number of pages".into(),
         ));
     }
-    if !is_clean(&result) {
-        if input_is_clean() {
-            return Err(Error::Failed("the result cannot be read again".into()));
-        }
-        cx.warn("The original PDF has damaged parts. The result may have them too.");
+    if is_clean(&result) {
+        return Ok(true);
     }
-    Ok(())
+    if input_is_clean() {
+        return Err(Error::Failed("the result cannot be read again".into()));
+    }
+    Ok(false)
+}
+
+pub(super) fn warn_about_damage(cx: &Context<'_>) {
+    cx.warn("The original PDF has damaged parts. The result may have them too.");
 }
 
 /// Reads all objects and unpacks their data. Unlike `qpdf --check`, this does not decode JPEG

@@ -155,7 +155,7 @@ impl Compress {
     }
 
     fn verify(&self, cx: &Context<'_>, pdf: &QPdf, output: OutputFile) -> Result<OutputFile> {
-        let pages = pdf.get_num_pages().map_err(error)?;
+        let pages = pdf.get_num_pages().map_err(error)? as usize;
         verify(cx, &output, self.password.as_ref(), pages, || {
             !pdf.more_warnings() && self.open(cx).is_ok_and(|input| is_clean(&input))
         })?;
