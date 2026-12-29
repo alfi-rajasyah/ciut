@@ -38,7 +38,6 @@ Ciut never overwrites a file, unless you use `--in-place`.
 
 You need [Rust](https://rustup.rs), a C compiler, `bash`, `curl`, and `unzip`.
 On Windows, use the MSVC toolchain and Git Bash, which includes the last three.
-With [NASM](https://nasm.us), JPG compression is faster on x86 computers.
 
 ```sh
 bash scripts/fetch-opentui.sh
