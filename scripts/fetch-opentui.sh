@@ -60,6 +60,11 @@ fi
 
 rm -rf "$target"
 mkdir -p "$target"
-unzip -q "$tmp/opentui.zip" -d "$target"
+if command -v unzip >/dev/null; then
+  unzip -q "$tmp/opentui.zip" -d "$target"
+else
+  # Git Bash has no unzip, but the tar.exe in Windows reads zip files.
+  "$(cygpath -S)/tar.exe" -xf "$(cygpath -w "$tmp/opentui.zip")" -C "$(cygpath -w "$target")"
+fi
 echo "$stamp" > "$target/.stamp"
 echo "Installed OpenTUI $stamp"
