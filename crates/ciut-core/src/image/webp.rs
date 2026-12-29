@@ -4,6 +4,7 @@ use webp::{Encoder, PixelLayout, WebPConfig};
 use super::{
     Quality,
     picture::{Picture, Pixels, invalid, reader},
+    strip,
 };
 use crate::{Error, Result};
 
@@ -78,6 +79,42 @@ pub(super) fn encode(picture: &Picture, quality: Quality) -> Result<Vec<u8>> {
     Ok(with_metadata(&encoded, picture, alpha))
 }
 
+/// Removes metadata without a change to the pixels.
+pub(super) fn strip(data: &[u8]) -> Vec<u8> {
+    let exif = chunks(data)
+        .find(|(kind, _)| kind == b"EXIF")
+        .and_then(|(_, exif)| strip::needed_exif(exif.strip_prefix(b"Exif\0\0").unwrap_or(exif)));
+    let mut file = b"RIFF\0\0\0\0WEBP".to_vec();
+    for (kind, content) in chunks(data) {
+        match &kind {
+            b"VP8X" => {
+                let mut header = content.to_vec();
+                if let Some(flags) = header.first_mut() {
+                    *flags &= !(EXIF_FLAG | XMP_FLAG);
+                    if exif.is_some() {
+                        *flags |= EXIF_FLAG;
+                    }
+                }
+                push_chunk(&mut file, kind, &header);
+            }
+            b"VP8 " | b"VP8L" | b"ALPH" | b"ANIM" | b"ANMF" | b"ICCP" => {
+                push_chunk(&mut file, kind, content);
+            }
+            _ => {}
+        }
+    }
+    if let Some(exif) = &exif {
+        push_chunk(&mut file, *b"EXIF", exif);
+    }
+    set_size(&mut file);
+    file
+}
+
+fn set_size(file: &mut [u8]) {
+    let size = file.len() as u32 - 8;
+    file[4..8].copy_from_slice(&size.to_le_bytes());
+}
+
 fn failed() -> Error {
     Error::Failed("WebP encoding failed".into())
 }
@@ -120,8 +157,7 @@ fn with_metadata(encoded: &[u8], picture: &Picture, alpha: bool) -> Vec<u8> {
             push_chunk(&mut file, kind, content);
         }
     }
-    let size = file.len() as u32 - 8;
-    file[4..8].copy_from_slice(&size.to_le_bytes());
+    set_size(&mut file);
     file
 }
 
