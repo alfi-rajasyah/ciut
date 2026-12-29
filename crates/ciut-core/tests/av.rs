@@ -89,7 +89,7 @@ fn run(job: Result<Job>) -> (Outcome, Vec<String>) {
         match events.recv().unwrap() {
             EventKind::Finished(outcome) => return (outcome, warnings),
             EventKind::Warning(warning) => warnings.push(warning),
-            EventKind::Started | EventKind::Progress(_) => {}
+            _ => {}
         }
     }
 }
