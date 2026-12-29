@@ -2,7 +2,7 @@ use std::io::Write;
 
 use oxipng::{Options, PngError, StripChunks};
 
-use crate::{Context, Error, OutputFile, Preset, Result};
+use crate::{Context, Error, Mode, OutputFile, Preset, Result};
 
 pub(super) const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -12,17 +12,18 @@ const MAX_DECOMPRESSED_BYTES: usize = 1 << 30;
 /// Lossless with every preset. A stronger preset only takes longer.
 pub(super) fn compress(
     data: &[u8],
-    preset: Preset,
+    mode: Mode,
     cx: &Context<'_>,
     output: &mut OutputFile,
 ) -> Result<()> {
     let options = Options {
         strip: StripChunks::None,
         max_decompressed_size: Some(MAX_DECOMPRESSED_BYTES),
-        ..Options::from_preset(match preset {
-            Preset::Light => 1,
-            Preset::Balanced => 3,
-            Preset::Max => 5,
+        ..Options::from_preset(match mode {
+            Mode::Preset(Preset::Light) => 1,
+            Mode::Preset(Preset::Balanced) | Mode::Lossless => 3,
+            Mode::Preset(Preset::Max) => 5,
+            Mode::Target { .. } => return Err(super::no_target()),
         })
     };
     let result = oxipng::optimize_from_memory(data, &options).map_err(|error| match error {

@@ -3,7 +3,7 @@ use std::io::{BufWriter, Cursor, Write};
 use image::{ColorType, DynamicImage, ImageError, codecs::jpeg::JpegDecoder};
 use mozjpeg::{ColorSpace, Compress, Marker, PixelDensity, PixelDensityUnit};
 
-use crate::{Context, Error, OutputFile, Preset, Result};
+use crate::{Context, Error, Mode, OutputFile, Preset, Result};
 
 pub(super) const SIGNATURE: &[u8] = b"\xff\xd8\xff";
 
@@ -12,10 +12,19 @@ const ROWS_PER_STEP: usize = 64;
 
 pub(super) fn compress(
     data: &[u8],
-    preset: Preset,
+    mode: Mode,
     cx: &Context<'_>,
     output: &mut OutputFile,
 ) -> Result<()> {
+    let (quality, chroma) = match mode {
+        Mode::Preset(Preset::Light) => (85.0, 1),
+        Mode::Preset(Preset::Balanced) => (75.0, 2),
+        Mode::Preset(Preset::Max) => (55.0, 2),
+        Mode::Lossless => {
+            return Err(Error::InvalidOptions("JPG has no lossless mode".into()));
+        }
+        Mode::Target { .. } => return Err(super::no_target()),
+    };
     let header = Header::read(data)?;
     if header.components == 4 {
         // The decoder converts CMYK to RGB, which no longer matches the color profile.
@@ -33,11 +42,6 @@ pub(super) fn compress(
         ColorType::L8 => ColorSpace::JCS_GRAYSCALE,
         ColorType::Rgb8 => ColorSpace::JCS_RGB,
         _ => return Err(Error::Unsupported),
-    };
-    let (quality, chroma) = match preset {
-        Preset::Light => (85.0, 1),
-        Preset::Balanced => (75.0, 2),
-        Preset::Max => (55.0, 2),
     };
     let width = image.width() as usize;
     let mut encoder = Compress::new(color_space);
