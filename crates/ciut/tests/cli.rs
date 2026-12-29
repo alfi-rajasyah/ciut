@@ -2,12 +2,13 @@ use std::{
     env,
     ffi::OsString,
     fs,
-    io::Cursor,
+    io::{Cursor, Write},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 use image::{DynamicImage, ImageDecoder, ImageFormat, RgbImage, codecs::jpeg::JpegDecoder};
+use qpdf::{EncryptionParams, EncryptionParamsR6, QPdf};
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -112,6 +113,58 @@ fn png() -> Vec<u8> {
     let mut data = Cursor::new(Vec::new());
     picture().write_to(&mut data, ImageFormat::Png).unwrap();
     data.into_inner()
+}
+
+/// A PDF with empty pages. The rotation of each page is its number times 90 degrees.
+fn pdf(pages: u32) -> Vec<u8> {
+    let kids: Vec<String> = (1..=pages)
+        .map(|page| format!("{} 0 R", page + 2))
+        .collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        format!(
+            "<< /Type /Pages /MediaBox [0 0 200 300] /Resources << >> /Count {pages} /Kids [{}] >>",
+            kids.join(" ")
+        ),
+    ];
+    objects.extend((1..=pages).map(|page| {
+        let turn = page % 4 * 90;
+        format!("<< /Type /Page /Parent 2 0 R /Rotate {turn} >>")
+    }));
+    let size = objects.len() + 1;
+    let mut file = "%PDF-1.7\n".to_owned();
+    let mut table = format!("xref\n0 {size}\n0000000000 65535 f \n");
+    for (index, object) in objects.iter().enumerate() {
+        table += &format!("{:010} 00000 n \n", file.len());
+        file += &format!("{} 0 obj\n{object}\nendobj\n", index + 1);
+    }
+    let start = file.len();
+    file += &format!("{table}trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n");
+    file.into_bytes()
+}
+
+/// The same with a password.
+fn locked_pdf(pages: u32, password: &str) -> Vec<u8> {
+    let pdf = QPdf::read_from_memory(pdf(pages)).unwrap();
+    let mut writer = pdf.writer();
+    writer.encryption_params(EncryptionParams::R6(EncryptionParamsR6 {
+        user_password: password.to_owned(),
+        owner_password: password.to_owned(),
+        allow_extract: true,
+        ..Default::default()
+    }));
+    writer.write_to_memory().unwrap()
+}
+
+/// The rotation of each page, which identifies the pages of [`pdf`].
+fn rotations(path: &Path, password: &str) -> Vec<i32> {
+    let pdf = QPdf::read_encrypted(path, password).unwrap();
+    let pages = pdf.get_pages().unwrap();
+    let turn = |page: &qpdf::QPdfDictionary| {
+        page.get("/Rotate")
+            .map_or(0, |turn| turn.to_string().parse().unwrap())
+    };
+    pages.iter().map(turn).collect()
 }
 
 /// The folders with programs, except the ones that have `program`. Windows also finds the library
@@ -274,6 +327,110 @@ fn image_commands_check_their_options_first() {
         assert_eq!(code(&sandbox.ciut(args)), 2, "{args:?}");
     }
     assert_eq!(code(&sandbox.ciut(&["strip", "a.pdf"])), 4);
+}
+
+#[test]
+fn merges_splits_and_changes_pdfs() {
+    let sandbox = Sandbox::new();
+    sandbox.write("a.pdf", &pdf(3));
+    sandbox.write("b.pdf", &pdf(1));
+    let run = |args: &[&str]| {
+        let output = sandbox.ciut(args);
+        assert_eq!(code(&output), 0, "{output:?}");
+        output
+    };
+    let pages = |name: &str| rotations(&sandbox.path(name), "");
+
+    // The same file twice is a valid choice here.
+    let output = run(&[
+        "merge", "b.pdf", "a.pdf", "b.pdf", "-o", "all.pdf", "--json",
+    ]);
+    assert_eq!(json(&output)["files"][0]["inputs"][1], "a.pdf");
+    assert_eq!(pages("all.pdf"), [90, 90, 180, 270, 90]);
+    run(&["merge", "a.pdf", "b.pdf"]);
+    assert_eq!(pages("a-merged.pdf"), [90, 180, 270, 90]);
+
+    run(&["split", "a.pdf", "--every", "2", "--out", "parts"]);
+    assert_eq!(pages("parts/a-pages-1-2.pdf"), [90, 180]);
+    assert_eq!(pages("parts/a-page-3.pdf"), [270]);
+    run(&["split", "a.pdf", "--pages", "2-", "-o", "end.pdf"]);
+    assert_eq!(pages("end.pdf"), [180, 270]);
+    let output = sandbox.ciut(&["split", "a.pdf", "--pages", "1,2", "-o", "no.pdf"]);
+    assert_eq!(code(&output), 4);
+
+    run(&["pages", "a.pdf", "--delete", "-2", "-o", "deleted.pdf"]);
+    assert_eq!(pages("deleted.pdf"), [270]);
+    run(&[
+        "pages", "a.pdf", "--keep", "3,1", "--rotate", "90:1", "-o", "kept.pdf",
+    ]);
+    assert_eq!(pages("kept.pdf"), [270, 180]);
+    assert_eq!(fs::read(sandbox.path("a.pdf")).unwrap(), pdf(3));
+    run(&["pages", "a.pdf", "--rotate", "-90", "--in-place"]);
+    assert_eq!(pages("a.pdf"), [0, 90, 180]);
+}
+
+#[test]
+fn pdf_commands_check_their_options_first() {
+    let sandbox = Sandbox::new();
+    for args in [
+        &["merge", "a.pdf"][..],
+        &["split", "a.pdf"],
+        &["split", "a.pdf", "--every", "0"],
+        &["split", "a.pdf", "--every", "1", "--pages", "1"],
+        &["pages", "a.pdf"],
+        &["pages", "a.pdf", "--delete", "0"],
+        &["pages", "a.pdf", "--delete", "1", "--keep", "2"],
+        &["pages", "a.pdf", "--rotate", "45"],
+        &["compress", "a.pdf", "--dpi", "100", "--lossless"],
+        &["compress", "a.pdf", "--password", "secret"],
+    ] {
+        assert_eq!(code(&sandbox.ciut(args)), 2, "{args:?}");
+    }
+    sandbox.write("a.pdf", &pdf(1));
+    sandbox.write("a.jpg", &jpg());
+    for args in [["a.pdf", "--dpi", "5"], ["a.jpg", "--dpi", "100"]] {
+        let output = sandbox.ciut(&[&["compress"], &args[..]].concat());
+        assert_eq!(code(&output), 4, "{args:?}");
+    }
+}
+
+#[test]
+fn reads_passwords_only_from_stdin() {
+    let sandbox = Sandbox::new();
+    sandbox.write("a.pdf", &locked_pdf(1, "first secret"));
+    sandbox.write("b.pdf", &pdf(2));
+    sandbox.write("c.pdf", &locked_pdf(3, "other secret"));
+    let run = |args: &[&str], input: &str| {
+        let mut command = sandbox.command(args);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        // The program may end without reading it.
+        let _ = stdin.write_all(input.as_bytes());
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        let text = [output.stdout.clone(), output.stderr.clone()].concat();
+        assert!(!String::from_utf8_lossy(&text).contains("secret"));
+        output
+    };
+
+    let merge = ["merge", "a.pdf", "b.pdf", "c.pdf", "--password-stdin"];
+    let output = run(&merge, "first secret\r\nother secret\n");
+    assert_eq!(code(&output), 0, "{output:?}");
+    // The result keeps the password of the first file.
+    let result = rotations(&sandbox.path("a-merged.pdf"), "first secret");
+    assert_eq!(result.len(), 6);
+
+    let error = |args: &[&str], input: &str| {
+        let output = run(args, input);
+        assert_eq!(code(&output), 4, "{output:?}");
+        json(&output)["files"][0]["error"]["code"].clone()
+    };
+    let compress = ["compress", "a.pdf", "--json", "--password-stdin"];
+    assert_eq!(error(&compress, "wrong secret"), "wrong_password");
+    assert_eq!(error(&compress, ""), "password_required");
+    assert_eq!(error(&compress[..3], "first secret"), "password_required");
+    assert!(!sandbox.log().contains("secret"));
 }
 
 #[test]
