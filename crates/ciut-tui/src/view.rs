@@ -1,19 +1,36 @@
 //! Draws the model.
 
-use std::cell::Cell;
+use std::{cell::Cell, thread};
 
-use ciut_core::{Outcome, Preset, format_size};
+use ciut_core::{Outcome, Preset, Tool, ToolCheck, ToolState, format_size};
 use opentui::prelude::*;
 
 use crate::{
     actions::Action,
     browser::{self, Entry, File},
+    commands::Command,
     jobs::{Item, State, saved_percent},
     layout::{Area, Layout, scroll},
     line_edit::LineEdit,
-    model::{Focus, Model, Overlay, Question},
+    model::{Find, Focus, Model, Overlay, Question},
     text::Key,
 };
+
+/// Carries the result of the tool check to the UI thread.
+pub struct ToolsChecked(pub Vec<ToolCheck>);
+
+/// The colors of the empty screen behind everything.
+pub fn app_theme(theme: ciut_core::Theme) -> Theme {
+    match theme {
+        ciut_core::Theme::Dark => Theme::dark(),
+        ciut_core::Theme::Light => Theme::light(),
+        // Not transparent, or a space does not cover the line below it.
+        ciut_core::Theme::NoColor => Theme {
+            background: Color::DEFAULT_BACKGROUND,
+            ..Theme::terminal()
+        },
+    }
+}
 
 /// Styles by meaning. Without color, only bold, dim, and inverse text separate the parts.
 #[derive(Clone, Copy)]
@@ -33,7 +50,11 @@ pub struct Styles {
 }
 
 impl Styles {
-    pub fn new(theme: &Theme) -> Self {
+    pub fn new(theme: ciut_core::Theme) -> Self {
+        if theme == ciut_core::Theme::NoColor {
+            return Self::without_color();
+        }
+        let theme = app_theme(theme);
         let base = Style::new().fg(theme.foreground);
         Self {
             base,
@@ -49,7 +70,7 @@ impl Styles {
         }
     }
 
-    pub fn without_color() -> Self {
+    fn without_color() -> Self {
         let base = Style::new().fg(Color::DEFAULT_FOREGROUND);
         Self {
             base,
@@ -69,7 +90,7 @@ impl Styles {
 /// The only widget. It draws the whole screen, so all state lives in one place.
 pub struct Screen {
     pub model: Model,
-    pub styles: Styles,
+    styles: Styles,
     layout: Cell<Option<Layout>>,
     /// First visible row of the file list and of the queue.
     top: Cell<usize>,
@@ -77,10 +98,10 @@ pub struct Screen {
 }
 
 impl Screen {
-    pub fn new(model: Model, styles: Styles) -> Self {
+    pub fn new(model: Model) -> Self {
         Self {
+            styles: Styles::new(model.theme),
             model,
-            styles,
             layout: Cell::default(),
             top: Cell::default(),
             queue_top: Cell::default(),
@@ -308,6 +329,17 @@ impl Screen {
             };
             painter.text(area.x + 1, y, &label, style);
         }
+        let destination = match &model.options.output_dir {
+            Some(folder) => {
+                let label = model.text.saves_to;
+                let room = area.width - painter.text_width(label) - 3;
+                let folder = keep_end(painter, &clean(&folder.to_string_lossy()), room);
+                format!("{label} {folder}")
+            }
+            None => model.text.saves_beside.to_owned(),
+        };
+        let y = area.y + Preset::ALL.len() as i32 + 1;
+        painter.text(area.x + 1, y, &destination, self.styles.muted);
     }
 
     fn queue(&self, painter: &mut Painter<'_>, area: Area) {
@@ -391,7 +423,8 @@ impl Screen {
             }
             State::Finished(Outcome::Cancelled) => (text.cancelled.into(), self.styles.muted),
             State::Finished(Outcome::Failed(error)) => {
-                (format!("{}: {error}", text.failed), self.styles.bad)
+                let reason = (text.error)(error);
+                (format!("{}: {reason}", text.failed), self.styles.bad)
             }
         }
     }
@@ -430,7 +463,7 @@ impl Screen {
     fn confirm(&self, painter: &mut Painter<'_>, layout: &Layout, question: Question) {
         let text = self.model.text;
         let (question, detail) = match question {
-            Question::ReplaceOriginals => (text.confirm_replace, text.confirm_replace_detail),
+            Question::ReplaceOriginals(_) => (text.confirm_replace, text.confirm_replace_detail),
             Question::Quit => (text.confirm_quit, text.confirm_quit_detail),
         };
         let area = self.dialog(painter, layout, question, 50, 5);
@@ -550,6 +583,72 @@ impl Screen {
         self.line_edit(painter, area.x, area.y + 2, area.width, line);
     }
 
+    fn find(&self, painter: &mut Painter<'_>, layout: &Layout, find: &Find) {
+        const ROWS: u32 = 10;
+        let text = self.model.text;
+        let area = self.dialog(painter, layout, text.find_title, 56, ROWS + 6);
+        self.line_edit(painter, area.x, area.y, area.width, &find.query);
+        let list = Area {
+            y: area.y + 2,
+            height: area.height - 4,
+            ..area
+        };
+        let commands = Command::find(find.query.text(), text);
+        if commands.is_empty() {
+            painter.text(list.x, list.y, text.no_command, self.styles.muted);
+        }
+        let rows = list.height as usize;
+        let top = scroll(0, find.cursor, rows, commands.len());
+        for (index, command) in commands.iter().enumerate().skip(top).take(rows) {
+            let y = list.y + (index - top) as i32;
+            let mut style = self.styles.base;
+            if index == find.cursor {
+                style = self.styles.cursor;
+                painter.text(list.x, y, &" ".repeat(list.width as usize), style);
+            }
+            painter.text(list.x + 1, y, &command.name(text), style);
+        }
+        let y = area.y + area.height as i32 - 1;
+        self.keys(painter, area.x, y, text.keys_find);
+    }
+
+    fn doctor(&self, painter: &mut Painter<'_>, layout: &Layout, checks: Option<&[ToolCheck]>) {
+        let text = self.model.text;
+        let area = self.dialog(painter, layout, text.doctor_title, 64, 10);
+        let Some(checks) = checks else {
+            painter.text(area.x, area.y, text.doctor_checking, self.styles.muted);
+            return;
+        };
+        for (y, check) in (area.y..).step_by(3).zip(checks) {
+            let needed = match check.tool {
+                Tool::Ffmpeg => text.needs_ffmpeg,
+                Tool::YtDlp => text.needs_yt_dlp,
+                Tool::Deno => text.needs_deno,
+            };
+            let (state, style, hint) = match &check.state {
+                ToolState::Ready { version } => (version.clone(), self.styles.good, None),
+                ToolState::TooOld { version } => (
+                    format!("{version}, {}", text.doctor_too_old),
+                    self.styles.bad,
+                    Some(check.tool.install_hint()),
+                ),
+                ToolState::Missing => (
+                    text.doctor_not_installed.to_owned(),
+                    self.styles.bad,
+                    Some(check.tool.install_hint()),
+                ),
+            };
+            painter.text(area.x, y, check.tool.name(), self.styles.strong);
+            painter.text(area.x + 8, y, needed, self.styles.muted);
+            let state = keep_start(painter, &state, area.width / 2 - 4);
+            let x = area.x + (area.width - painter.text_width(&state)) as i32;
+            painter.text(x, y, &state, style);
+            if let Some(hint) = hint {
+                painter.text(area.x + 2, y + 1, hint, self.styles.base);
+            }
+        }
+    }
+
     fn line_edit(&self, painter: &mut Painter<'_>, x: i32, y: i32, width: u32, line: &LineEdit) {
         let (before, after) = line.parts();
         let before = keep_end(painter, before, width - 1);
@@ -603,6 +702,8 @@ impl Component for Screen {
             Some(Overlay::Details) => self.details(painter, &layout),
             Some(Overlay::Confirm(question)) => self.confirm(painter, &layout, *question),
             Some(Overlay::OpenPath(line)) => self.open_path(painter, &layout, line),
+            Some(Overlay::Find(find)) => self.find(painter, &layout, find),
+            Some(Overlay::Doctor(checks)) => self.doctor(painter, &layout, checks.as_deref()),
             None => {}
         }
     }
@@ -611,7 +712,19 @@ impl Component for Screen {
         if key.matches("ctrl+c") || key.matches("ctrl+z") {
             return false;
         }
+        let theme = self.model.theme;
         self.model.key(key);
+        if self.model.theme != theme {
+            self.styles = Styles::new(self.model.theme);
+            cx.set_theme(app_theme(self.model.theme));
+        }
+        if std::mem::take(&mut self.model.wants_tool_check) {
+            let proxy = cx.app().proxy();
+            thread::spawn(move || {
+                // The send fails once the app has quit.
+                let _ = proxy.send(ToolsChecked(ciut_core::check_tools()));
+            });
+        }
         if self.model.quit {
             cx.quit();
         }

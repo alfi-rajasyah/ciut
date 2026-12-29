@@ -31,7 +31,7 @@ impl Options {
 }
 
 impl Action {
-    const ALL: [Self; 1] = [Self::Compress];
+    pub const ALL: [Self; 1] = [Self::Compress];
 
     /// The actions that work on every one of these files.
     pub fn for_files(files: &[File]) -> Vec<Self> {
@@ -44,6 +44,13 @@ impl Action {
     pub fn name(self, text: &Text) -> &'static str {
         match self {
             Self::Compress => text.compress,
+        }
+    }
+
+    /// The name in the CLI and the log.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Compress => "compress",
         }
     }
 
