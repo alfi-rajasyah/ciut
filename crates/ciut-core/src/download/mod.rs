@@ -12,7 +12,7 @@ mod yt_dlp;
 
 pub use error::DownloadError;
 pub use inspect::{Entry, Found, Playlist, Quality, Subtitle, Video, inspect};
-pub use task::{AudioFormat, Download, Format};
+pub use task::{AudioFormat, Download, Format, Placement, Subtitles};
 pub use url::DownloadUrl;
 
 /// Show this before the first download.

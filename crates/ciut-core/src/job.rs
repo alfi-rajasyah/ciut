@@ -108,6 +108,10 @@ pub struct Context<'a> {
     cancel: &'a CancelToken,
     emit: &'a (dyn Fn(EventKind) + Sync),
     percent: AtomicU8,
+    /// Names the outputs instead of the first input.
+    name: Option<&'a Path>,
+    /// The part of the progress bar that belongs to this task.
+    range: (f32, f32),
 }
 
 impl Context<'_> {
@@ -125,7 +129,8 @@ impl Context<'_> {
 
     /// Creates an output named after the first input: `photo.png` becomes `photo-{suffix}.{ext}`.
     pub fn create(&self, suffix: &str, extension: &str) -> Result<OutputFile> {
-        self.plan.create(self.inputs.first(), suffix, extension)
+        let named_after = self.name.or(self.inputs.first().map(PathBuf::as_path));
+        self.plan.create(named_after, suffix, extension)
     }
 
     /// The folder that gets the outputs. It may not exist yet.
@@ -141,7 +146,8 @@ impl Context<'_> {
 
     /// Reports progress from 0.0 to 1.0. Cheap to call often: only a new whole percent is sent.
     pub fn progress(&self, fraction: f32) {
-        let percent = (fraction.clamp(0.0, 1.0) * 100.0) as u8;
+        let (start, end) = self.range;
+        let percent = ((start + fraction.clamp(0.0, 1.0) * (end - start)) * 100.0) as u8;
         if self.percent.fetch_max(percent, Ordering::Relaxed) < percent {
             (self.emit)(EventKind::Progress(percent));
         }
@@ -169,6 +175,40 @@ impl Context<'_> {
     /// For code that polls, such as a loop that waits for FFmpeg.
     pub fn cancel_token(&self) -> &CancelToken {
         self.cancel
+    }
+}
+
+/// How a job that ran inside another task ended.
+pub(crate) enum Next {
+    Done(Vec<OutputFile>),
+    NotSmaller,
+}
+
+impl Context<'_> {
+    /// Runs another job as the last step of this task. Its outputs go where the outputs of this
+    /// task go, and are named after `name`. Its progress starts at `start`.
+    pub(crate) fn run_next(&self, job: &Job, name: &Path, start: f32) -> Result<Next> {
+        let input_bytes: u64 = snapshots(&job.inputs)?
+            .iter()
+            .map(|input| input.bytes)
+            .sum();
+        let files = job.task.run(&Context {
+            inputs: &job.inputs,
+            plan: self.plan,
+            cancel: self.cancel,
+            emit: self.emit,
+            percent: AtomicU8::new(self.percent.load(Ordering::Relaxed)),
+            name: Some(name),
+            range: (start, 1.0),
+        })?;
+        let mut result_bytes = 0;
+        for file in &files {
+            result_bytes += file.bytes()?;
+        }
+        if job.only_if_smaller && result_bytes >= input_bytes {
+            return Ok(Next::NotSmaller);
+        }
+        Ok(Next::Done(files))
     }
 }
 
@@ -220,6 +260,8 @@ fn try_execute(
         cancel,
         emit,
         percent: AtomicU8::new(0),
+        name: None,
+        range: (0.0, 1.0),
     };
 
     let files = job.task.run(&cx)?;
