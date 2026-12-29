@@ -181,6 +181,94 @@ fn lossless_does_not_change_a_pixel() {
     }
 }
 
+fn target(bytes: u64, keep_smallest: bool) -> Compress {
+    Compress {
+        mode: Mode::Target {
+            bytes,
+            keep_smallest,
+        },
+    }
+}
+
+fn length(path: &Path) -> u64 {
+    fs::metadata(path).unwrap().len()
+}
+
+#[test]
+fn never_exceeds_the_target_size() {
+    let folder = TempDir::new().unwrap();
+    for name in [
+        "baseline.jpg",
+        "cmyk.jpg",
+        "gps.png",
+        "rgba.png",
+        "lossy.webp",
+        "lossless.webp",
+        "rgb.avif",
+    ] {
+        let input = corpus(name);
+        let bytes = length(&input) * 6 / 10;
+        let output = result(target(bytes, false), &input, &folder);
+        let reached = length(&output);
+        assert!(reached <= bytes, "{name}: {reached} > {bytes}");
+        let (before, after) = (open(&input), open(&output));
+        let difference = difference(&before.image, &after.image);
+        assert!(difference < 10.0, "{name}: {difference}");
+        assert!(before.icc == after.icc, "{name}");
+    }
+}
+
+#[test]
+fn reports_the_smallest_size_if_the_target_is_not_possible() {
+    for name in ["baseline.jpg", "rgb.png", "lossy.webp", "rgb.avif"] {
+        let input = corpus(name);
+        let Error::TargetNotReached { smallest } = error(target(100, false), &input) else {
+            panic!("{name}");
+        };
+        let folder = TempDir::new().unwrap();
+        let output = result(target(100, true), &input, &folder);
+        assert_eq!(length(&output), smallest, "{name}");
+    }
+}
+
+#[test]
+fn does_not_change_a_file_below_the_target_size() {
+    let mode = Mode::Target {
+        bytes: 10_000_000,
+        keep_smallest: false,
+    };
+    let folder = TempDir::new().unwrap();
+    let input = folder.path().join("photo.jpg");
+    fs::copy(corpus("baseline.jpg"), &input).unwrap();
+    let outcome = run(compress(input, mode, Destination::BesideInput).unwrap());
+    assert!(matches!(outcome, Outcome::NotSmaller { .. }), "{outcome:?}");
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn reduces_the_colors_of_a_png_only_if_the_preset_allows_it() {
+    let folder = TempDir::new().unwrap();
+    // Noise makes it hard to compress without loss.
+    let input = folder.path().join("soft.png");
+    image::RgbaImage::from_fn(300, 200, |x, y| {
+        let wave = ((x as f32 / 9.0).sin() * (y as f32 / 7.0).cos() * 40.0) as i32;
+        let noise = (x * 7919 + y * 104_729) % 251 % 5;
+        let light = (150 + wave) as u8 + noise as u8;
+        image::Rgba([light, light / 2 + (x / 4) as u8, 90, 255 - (y / 2) as u8])
+    })
+    .save(&input)
+    .unwrap();
+    let before = open(&input).image;
+    let [light, balanced, max] = Preset::ALL.map(|preset| {
+        let mode = preset.into();
+        let output = result(Compress { mode }, &input, &folder);
+        (length(&output), difference(&before, &open(&output).image))
+    });
+    assert_eq!(light.1, 0.0);
+    assert!(balanced.0 < light.0 && balanced.1 > 0.0 && balanced.1 < 3.0);
+    assert!(max.0 <= balanced.0 && max.1 < 3.0);
+}
+
 #[test]
 fn rejects_damaged_and_animated_images() {
     for (name, code) in [
