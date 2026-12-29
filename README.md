@@ -6,15 +6,19 @@ Ciut is a terminal app to compress and edit PDFs, images, video, and audio on
 Linux, macOS, and Windows. Files are processed on your own computer. *Ciut*
 means "to shrink" in Indonesian.
 
-> **Status:** early development, with no release yet. Compressing JPG, PNG,
-> WebP, and AVIF files and downloading video work from the command line.
+> **Status:** early development, with no release yet. Compressing
+> images, video, and audio, and downloading video work from the command line.
 
 ```sh
 ciut compress photo.jpg                       # saves photo-compressed.jpg
 ciut compress photos/*.jpg -p max --out small # light, balanced, or max
 ciut compress photo.jpg --json                # for scripts
+ciut trim talk.mp4 --from 1:30 --to 2:00      # saves talk-trimmed.mp4
+ciut gif talk.mp4 --to 5                      # saves talk.gif
+ciut audio talk.mp4 --format mp3              # saves talk.mp3
 ciut download URL --info                      # shows what is available
 ciut download URL --quality 1080p             # or --audio-only
+ciut download URL --compress                  # saves only the smaller file
 ciut doctor                                   # checks FFmpeg and yt-dlp
 ```
 
