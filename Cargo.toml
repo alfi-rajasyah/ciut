@@ -34,6 +34,7 @@ av1oxide.opt-level = 3
 jpeg-encoder.opt-level = 3
 mozjpeg-rs.opt-level = 3
 oxipng.opt-level = 3
+quantizr.opt-level = 3
 rav1e = { opt-level = 3, debug-assertions = false, overflow-checks = false }
 ravif.opt-level = 3
 v_frame.opt-level = 3
