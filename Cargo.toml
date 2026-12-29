@@ -30,6 +30,8 @@ strip = "symbols"
 
 # Image codecs are very slow without optimization, which would make the tests take minutes.
 [profile.dev.package]
+# The generic code of the codecs is compiled in this crate.
+ciut-core = { opt-level = 2, debug-assertions = true, overflow-checks = true }
 av1oxide.opt-level = 3
 jpeg-encoder.opt-level = 3
 mozjpeg-rs.opt-level = 3
