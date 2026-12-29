@@ -24,7 +24,7 @@ mod queue;
 mod size;
 
 pub use compress::compress;
-pub use config::{Config, ConfigError, Language, Theme};
+pub use config::{Config, ConfigError, Language, SavedPreset, Theme};
 pub use doctor::{Tool, ToolCheck, ToolState, check_tools};
 pub use error::{Error, Result};
 pub use file_kind::FileKind;
