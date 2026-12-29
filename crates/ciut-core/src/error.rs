@@ -24,6 +24,10 @@ pub enum Error {
     InvalidInput(String),
     #[error("the input is not a file")]
     NotAFile,
+    #[error("the file needs a password")]
+    PasswordRequired,
+    #[error("the password is wrong")]
+    WrongPassword,
     #[error("the options are not valid: {0}")]
     InvalidOptions(String),
     /// The caller can offer to save the smallest possible result instead.
@@ -53,6 +57,8 @@ impl Error {
             Self::Unsupported => "unsupported",
             Self::InvalidInput(_) => "invalid_input",
             Self::NotAFile => "not_a_file",
+            Self::PasswordRequired => "password_required",
+            Self::WrongPassword => "wrong_password",
             Self::InvalidOptions(_) => "invalid_options",
             Self::TargetNotReached { .. } => "target_not_reached",
             Self::OutputExists => "output_exists",
