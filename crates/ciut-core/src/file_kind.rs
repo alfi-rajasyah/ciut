@@ -17,7 +17,7 @@ impl FileKind {
             "pdf" => Self::Pdf,
             "jpg" | "jpeg" | "png" | "webp" | "avif" | "bmp" | "tif" | "tiff" => Self::Image,
             "mp4" | "mkv" | "webm" | "mov" => Self::Video,
-            "mp3" | "aac" | "m4a" | "opus" => Self::Audio,
+            "mp3" | "aac" | "m4a" | "opus" | "ogg" | "wav" | "flac" => Self::Audio,
             _ => return None,
         })
     }
