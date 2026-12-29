@@ -3,13 +3,14 @@
 use std::path::PathBuf;
 
 use ciut_core::{
-    Destination, FileKind, Job, Mode, Preset, Result,
+    Destination, Error, FileKind, Job, Mode, Preset, Result,
     av::{
         AudioFormat, ConvertAudio, ConvertVideo, TimeRange, ToGif, Trim, VideoFormat, parse_time,
     },
     compress,
     image::{Edit, Format, Rotate},
     parse_size,
+    pdf::{self, Merge, Organize, PageRange, Pages, Password, Split, SplitBy},
 };
 
 use crate::{browser::File, params::Param, text::Text};
@@ -33,8 +34,14 @@ pub enum Action {
     Rotate,
     Crop,
     RemoveMetadata,
+    MergePdf,
+    SplitPdf,
+    KeepPages,
+    DeletePages,
+    RotatePages,
 }
 
+#[derive(Clone)]
 pub struct Options {
     pub preset: Preset,
     /// Replaces the original files. The user must confirm this each time.
@@ -43,7 +50,7 @@ pub struct Options {
 }
 
 /// An action with all its values.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Run {
     /// With the preset of the options.
     Compress,
@@ -54,20 +61,33 @@ pub enum Run {
     Trim(Trim),
     ToGif(ToGif),
     EditImage(Edit),
+    MergePdf,
+    SplitPdf(SplitBy),
+    EditPages(pdf::Edit),
 }
 
 impl Run {
     /// Whether the result can take the place of the original.
     pub fn can_replace(&self) -> bool {
         match self {
-            Self::Compress | Self::CompressWith(_) => true,
+            Self::Compress | Self::CompressWith(_) | Self::EditPages(_) => true,
             Self::EditImage(edit) => edit.format.is_none(),
             _ => false,
         }
     }
 
-    /// Only looks at the name of the file.
-    pub fn job(&self, file: &File, options: &Options) -> Result<Job> {
+    /// Whether all files become one result.
+    pub fn joins(&self) -> bool {
+        matches!(self, Self::MergePdf)
+    }
+
+    /// Only looks at the names of the files. There is one file, unless the action joins them.
+    pub fn job(
+        &self,
+        files: &[File],
+        options: &Options,
+        password: Option<&Password>,
+    ) -> Result<Job> {
         let destination = if options.in_place && self.can_replace() {
             Destination::InPlace
         } else if let Some(folder) = &options.output_dir {
@@ -75,21 +95,47 @@ impl Run {
         } else {
             Destination::BesideInput
         };
+        let Some(file) = files.first() else {
+            return Err(Error::Unsupported);
+        };
         let input = file.path.clone();
-        match *self {
-            Self::Compress => compress(input, options.preset, destination),
-            Self::CompressWith(mode) => compress(input, mode, destination),
+        let compress = |mode: Mode| match password {
+            Some(password) if file.kind == FileKind::Pdf => {
+                let task = pdf::Compress {
+                    mode,
+                    password: Some(password.clone()),
+                    ..Default::default()
+                };
+                Ok(task.job(input.clone(), destination.clone()))
+            }
+            _ => compress(input.clone(), mode, destination.clone()),
+        };
+        let password = password.cloned();
+        match self.clone() {
+            Self::Compress => compress(options.preset.into()),
+            Self::CompressWith(mode) => compress(mode),
             Self::ConvertVideo(task) => task.job(input, destination),
             Self::SaveAudio(task) => task.job(input, destination),
             Self::Trim(task) => task.job(input, destination),
             Self::ToGif(task) => task.job(input, destination),
             Self::EditImage(task) => task.job(input, destination),
+            Self::MergePdf => {
+                // A file without a password ignores it.
+                let passwords = vec![password; files.len()];
+                let inputs = files.iter().map(|file| file.path.clone()).collect();
+                Ok(Merge { passwords }.job(inputs, destination))
+            }
+            Self::SplitPdf(by) => Ok(Split { by, password }.job(input, destination)),
+            Self::EditPages(edit) => {
+                let edits = vec![edit];
+                Ok(Organize { edits, password }.job(input, destination))
+            }
         }
     }
 }
 
 impl Action {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 17] = [
         Self::Compress,
         Self::CompressToSize,
         Self::CompressLossless,
@@ -102,14 +148,24 @@ impl Action {
         Self::Rotate,
         Self::Crop,
         Self::RemoveMetadata,
+        Self::MergePdf,
+        Self::SplitPdf,
+        Self::KeepPages,
+        Self::DeletePages,
+        Self::RotatePages,
     ];
 
     /// The actions that work on every one of these files.
     pub fn for_files(files: &[File]) -> Vec<Self> {
         Self::ALL
             .into_iter()
-            .filter(|action| !files.is_empty() && files.iter().all(|file| action.supports(file)))
+            .filter(|action| files.len() >= action.min_files())
+            .filter(|action| files.iter().all(|file| action.supports(file)))
             .collect()
+    }
+
+    fn min_files(self) -> usize {
+        if self == Self::MergePdf { 2 } else { 1 }
     }
 
     pub fn name(self, text: &Text) -> &'static str {
@@ -126,6 +182,11 @@ impl Action {
             Self::Rotate => text.rotate,
             Self::Crop => text.crop,
             Self::RemoveMetadata => text.remove_metadata,
+            Self::MergePdf => text.merge_pdf,
+            Self::SplitPdf => text.split_pdf,
+            Self::KeepPages => text.keep_pages,
+            Self::DeletePages => text.delete_pages,
+            Self::RotatePages => text.rotate_pages,
         }
     }
 
@@ -141,6 +202,9 @@ impl Action {
             Self::Rotate => "rotate",
             Self::Crop => "crop",
             Self::RemoveMetadata => "remove-metadata",
+            Self::MergePdf => "merge",
+            Self::SplitPdf => "split",
+            Self::KeepPages | Self::DeletePages | Self::RotatePages => "pages",
         }
     }
 
@@ -161,7 +225,7 @@ impl Action {
             }
             Self::CompressLossless => {
                 let extension = file.path.extension().unwrap_or_default();
-                let lossless = ["png", "webp", "wav", "flac"];
+                let lossless = ["pdf", "png", "webp", "wav", "flac"];
                 lossless
                     .iter()
                     .any(|other| extension.eq_ignore_ascii_case(other))
@@ -169,6 +233,11 @@ impl Action {
             Self::SaveAudio | Self::Trim => {
                 matches!(file.kind, FileKind::Video | FileKind::Audio)
             }
+            Self::MergePdf
+            | Self::SplitPdf
+            | Self::KeepPages
+            | Self::DeletePages
+            | Self::RotatePages => file.kind == FileKind::Pdf,
             Self::ConvertVideo | Self::ToGif => file.kind == FileKind::Video,
             Self::Resize
             | Self::ConvertImage
@@ -186,7 +255,20 @@ impl Action {
         let start = || Param::text(text.start, text.start_example);
         let end = || Param::text(text.end, text.end_example);
         match self {
-            Self::Compress | Self::CompressLossless | Self::RemoveMetadata => Vec::new(),
+            Self::Compress | Self::CompressLossless | Self::RemoveMetadata | Self::MergePdf => {
+                Vec::new()
+            }
+            Self::SplitPdf => vec![
+                Param::choice(text.split_by, text.split_by_choices),
+                Param::text(text.pages, text.split_example),
+            ],
+            Self::KeepPages | Self::DeletePages => {
+                vec![Param::text(text.pages, text.pages_example)]
+            }
+            Self::RotatePages => vec![
+                Param::text(text.pages, text.all_pages_example),
+                Param::choice(text.direction, text.directions),
+            ],
             Self::CompressToSize => vec![
                 Param::text(text.largest_size, "10 MB"),
                 Param::choice(text.if_too_large, text.if_too_large_choices),
@@ -264,6 +346,22 @@ impl Action {
                 strip_metadata: true,
                 ..Edit::default()
             }),
+            (Self::MergePdf, _) => Run::MergePdf,
+            (Self::SplitPdf, [by, value]) => Run::SplitPdf(if by.index() == 0 {
+                let count = value.typed().parse().ok().filter(|count| *count > 0);
+                SplitBy::Every(count.ok_or(text.invalid_page_count)?)
+            } else {
+                SplitBy::Ranges(pages(value, text)?)
+            }),
+            (Self::KeepPages, [value]) => Run::EditPages(pdf::Edit::Keep(pages(value, text)?)),
+            (Self::DeletePages, [value]) => Run::EditPages(pdf::Edit::Delete(pages(value, text)?)),
+            (Self::RotatePages, [value, direction]) => {
+                let pages = match value.typed() {
+                    "" => Pages(vec![PageRange { from: 1, to: None }]),
+                    _ => pages(value, text)?,
+                };
+                Run::EditPages(pdf::Edit::Rotate(pages, [90, 270, 180][direction.index()]))
+            }
             _ => Run::Compress,
         })
     }
@@ -272,6 +370,10 @@ impl Action {
 /// Accepts `800 x 600` too.
 fn compact(param: &Param) -> String {
     param.typed().replace(' ', "").to_lowercase()
+}
+
+fn pages(param: &Param, text: &Text) -> std::result::Result<Pages, &'static str> {
+    param.typed().parse().map_err(|_| text.invalid_pages)
 }
 
 /// An empty start or end means that of the file.
@@ -325,7 +427,10 @@ mod tests {
                         bytes: 1,
                     };
                     if action.supports(&file) {
-                        assert!(run.job(&file, &options).is_ok(), "{action:?} {name}");
+                        assert!(
+                            run.job(&[file], &options, None).is_ok(),
+                            "{action:?} {name}"
+                        );
                     }
                 }
             }
