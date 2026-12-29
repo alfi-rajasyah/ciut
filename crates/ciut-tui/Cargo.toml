@@ -9,12 +9,12 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+ciut-core.workspace = true
 opentui.workspace = true
 
-# Without this, `cargo test` builds the example but skips its tests.
-[[example]]
-name = "stage0"
-test = true
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+tempfile = "3.27.0"
 
 [lints]
 workspace = true

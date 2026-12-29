@@ -9,8 +9,7 @@ use std::{
 };
 
 use ciut_core::{
-    Config, Destination, Error, Event, EventKind, JobId, Log, LogValue, Outcome, Preset, Queue,
-    format_size,
+    Config, Destination, Error, Event, EventKind, JobId, Log, Outcome, Preset, Queue, format_size,
 };
 use serde_json::{Value, json};
 
@@ -113,7 +112,9 @@ pub fn run(args: Args, config: &Config, log: &Log) -> ExitCode {
         if !args.json {
             print_entry(entry);
         }
-        log_entry(entry, log);
+        if let Some(outcome) = &entry.outcome {
+            log.outcome("compress", outcome);
+        }
     };
     let mut left = entries.len();
     for entry in entries.iter().filter(|entry| entry.outcome.is_some()) {
@@ -273,40 +274,4 @@ fn to_json(entry: &Entry) -> Value {
     value["input"] = entry.input.to_string_lossy().into();
     value["warnings"] = entry.warnings.clone().into();
     value
-}
-
-fn log_entry(entry: &Entry, log: &Log) {
-    let text = LogValue::Text;
-    let number = LogValue::Number;
-    let action = ("action", text("compress"));
-    match &entry.outcome {
-        Some(Outcome::Done(report)) => log.event(
-            "job",
-            &[
-                action,
-                ("result", text("done")),
-                ("input_bytes", number(report.input_bytes)),
-                ("output_bytes", number(report.output_bytes())),
-            ],
-        ),
-        Some(Outcome::NotSmaller { input_bytes, .. }) => log.event(
-            "job",
-            &[
-                action,
-                ("result", text("not_smaller")),
-                ("input_bytes", number(*input_bytes)),
-            ],
-        ),
-        Some(Outcome::Cancelled) | None => {
-            log.event("job", &[action, ("result", text("cancelled"))]);
-        }
-        Some(Outcome::Failed(error)) => log.event(
-            "job",
-            &[
-                action,
-                ("result", text("failed")),
-                ("error", text(error.code())),
-            ],
-        ),
-    }
 }
