@@ -5,12 +5,12 @@ mod png;
 
 use std::{fs, path::Path};
 
-use crate::{Context, Error, OutputFile, Preset, Result, Task};
+use crate::{Context, Error, Mode, OutputFile, Result, Task};
 
 /// Compresses one image and keeps its format, metadata, and color profile.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Compress {
-    pub preset: Preset,
+    pub mode: Mode,
 }
 
 impl Task for Compress {
@@ -26,12 +26,12 @@ impl Task for Compress {
             return Err(Error::Unsupported);
         };
         let mut file = cx.create("compressed", keep_extension(input, extensions))?;
-        encode(&data, self.preset, cx, &mut file)?;
+        encode(&data, self.mode, cx, &mut file)?;
         Ok(vec![file])
     }
 }
 
-type Encode = fn(&[u8], Preset, &Context<'_>, &mut OutputFile) -> Result<()>;
+type Encode = fn(&[u8], Mode, &Context<'_>, &mut OutputFile) -> Result<()>;
 
 /// The extension of the input if it fits the format, such as `JPG`, or else the usual one.
 fn keep_extension<'a>(input: &'a Path, fitting: &[&'a str]) -> &'a str {
@@ -40,4 +40,8 @@ fn keep_extension<'a>(input: &'a Path, fitting: &[&'a str]) -> &'a str {
         .and_then(|extension| extension.to_str())
         .filter(|current| fitting.iter().any(|fit| fit.eq_ignore_ascii_case(current)))
         .unwrap_or(fitting[0])
+}
+
+fn no_target() -> Error {
+    Error::InvalidOptions("a target size is not supported for images yet".into())
 }
