@@ -446,6 +446,34 @@ mod tests {
     }
 
     #[test]
+    fn joins_pdfs_and_asks_for_a_password() {
+        let folder = tempfile::tempdir().unwrap();
+        // Four empty pages with the password "rahasia".
+        let locked = include_bytes!("../tests/data/locked.pdf");
+        fs::write(folder.path().join("a.pdf"), locked).unwrap();
+        fs::write(folder.path().join("b.pdf"), locked).unwrap();
+        let app = start(folder.path());
+        app.press("down");
+        shows(&app, &["Extract or reorder pages"]);
+        assert!(!app.text().contains("Merge"), "one file is not enough");
+        app.press("a");
+        app.press("/");
+        app.type_text("merge");
+        app.press("enter");
+        wait_for(&app, "the file needs a password");
+        app.press("r");
+        app.type_text("wrong");
+        shows(&app, &["a.pdf + 1", "Password of this PDF", "*****"]);
+        assert!(!app.text().contains("wrong"));
+        app.press("enter");
+        wait_for(&app, "the password is wrong");
+        app.press("r");
+        app.paste("rahasia");
+        app.press("enter");
+        wait_for(&app, "done  a-merged.pdf");
+    }
+
+    #[test]
     fn finds_and_runs_commands() {
         let folder = folder();
         let app = start(folder.path());
@@ -494,10 +522,17 @@ mod tests {
     #[test]
     fn offers_no_action_without_an_engine() {
         let folder = folder();
+        fs::write(folder.path().join("scan.bmp"), "x").unwrap();
         let app = start(folder.path());
         shows(&app, &["Select files to see actions."]);
+        // No action fits both a PDF and an image.
         app.press("down");
-        shows(&app, &["Enter run", "No action for these files yet."]);
+        app.press("space");
+        for _ in 0..2 {
+            app.press("down");
+        }
+        app.press("space");
+        shows(&app, &["2 selected", "No action for these files yet."]);
         app.press("enter");
         shows(&app, &["Select files, then press Enter"]);
     }

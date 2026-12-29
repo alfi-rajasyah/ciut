@@ -17,6 +17,7 @@ mod log;
 mod mode;
 mod output;
 mod paths;
+pub mod pdf;
 mod preset;
 mod process;
 mod queue;

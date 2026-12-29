@@ -432,8 +432,10 @@ impl Screen {
                 let sizes = if item.is_compression() {
                     self.sizes(report.input_bytes, report.output_bytes())
                 } else {
-                    let output = report.outputs.first().map(|output| &output.path);
-                    let name = output.map(|path| browser::name(path)).unwrap_or_default();
+                    let name = match report.outputs.as_slice() {
+                        [output] => browser::name(&output.path),
+                        outputs => format!("{} {}", outputs.len(), text.files),
+                    };
                     format!("{name}, {}", format_size(report.output_bytes()))
                 };
                 (format!("{}  {sizes}", text.done), self.styles.good)
@@ -480,7 +482,7 @@ impl Screen {
         }
     }
 
-    fn confirm(&self, painter: &mut Painter<'_>, layout: &Layout, question: Question) {
+    fn confirm(&self, painter: &mut Painter<'_>, layout: &Layout, question: &Question) {
         let text = self.model.text;
         let (question, detail) = match question {
             Question::ReplaceOriginals(..) => (text.confirm_replace, text.confirm_replace_detail),
@@ -527,6 +529,9 @@ impl Screen {
             Focus::Files => model.text.keys_file,
             Focus::Actions => model.text.keys_actions,
             Focus::Options => model.text.keys_options,
+            Focus::Queue if model.jobs.current().is_some_and(Item::needs_password) => {
+                model.text.keys_password_needed
+            }
             Focus::Queue if model.jobs.current().is_some_and(Item::can_retry) => {
                 model.text.keys_retry
             }
@@ -604,6 +609,13 @@ impl Screen {
         let area = self.dialog(painter, layout, text.open_title, layout.width - 8, 5);
         painter.text(area.x, area.y, text.open_hint, self.styles.muted);
         self.line_edit(painter, area.x, area.y + 2, area.width, line);
+    }
+
+    fn password(&self, painter: &mut Painter<'_>, layout: &Layout, line: &LineEdit) {
+        let text = self.model.text;
+        let area = self.dialog(painter, layout, text.password_title, 50, 5);
+        self.line_edit(painter, area.x, area.y, area.width, &line.masked());
+        self.keys(painter, area.x, area.y + 2, text.keys_password);
     }
 
     fn find(&self, painter: &mut Painter<'_>, layout: &Layout, find: &Find) {
@@ -974,10 +986,11 @@ impl Component for Screen {
         match &self.model.overlay {
             Some(Overlay::Help) => self.help(painter, &layout),
             Some(Overlay::Details) => self.details(painter, &layout),
-            Some(Overlay::Confirm(question)) => self.confirm(painter, &layout, *question),
+            Some(Overlay::Confirm(question)) => self.confirm(painter, &layout, question),
             Some(Overlay::OpenPath(line)) => self.open_path(painter, &layout, line),
             Some(Overlay::Find(find)) => self.find(painter, &layout, find),
             Some(Overlay::Doctor(checks)) => self.doctor(painter, &layout, checks.as_deref()),
+            Some(Overlay::Password(line)) => self.password(painter, &layout, line),
             Some(Overlay::Params(params)) => self.params(painter, &layout, params),
             Some(Overlay::Download(dialog)) => self.download(painter, &layout, dialog),
             None => {}
