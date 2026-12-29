@@ -8,6 +8,7 @@ use crate::{actions::Action, text::Text};
 pub enum Command {
     Run(Action),
     UsePreset(Preset),
+    Download,
     SelectAll,
     Unselect,
     ShowSelected,
@@ -29,6 +30,7 @@ impl Command {
         let actions = Action::ALL.into_iter().map(Self::Run);
         let presets = Preset::ALL.into_iter().map(Self::UsePreset);
         actions.chain(presets).chain([
+            Self::Download,
             Self::SelectAll,
             Self::Unselect,
             Self::ShowSelected,
@@ -67,6 +69,7 @@ impl Command {
                 let name = text.presets[preset as usize];
                 format!("{}: {name}", text.command_use_preset)
             }
+            Self::Download => text.command_download.into(),
             Self::SelectAll => text.command_select_all.into(),
             Self::Unselect => text.command_unselect.into(),
             Self::ShowSelected => text.command_show_selected.into(),
