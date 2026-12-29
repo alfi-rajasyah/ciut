@@ -6,14 +6,18 @@
 mod audio;
 mod ffmpeg;
 mod fit;
+mod gif;
 mod probe;
 mod time;
+mod trim;
 mod video;
 
 use std::path::{Path, PathBuf};
 
 pub use audio::{AudioFormat, CompressAudio, ConvertAudio};
-pub use time::{ParseTimeError, parse_time};
+pub use gif::ToGif;
+pub use time::{ParseTimeError, TimeRange, parse_time};
+pub use trim::Trim;
 pub use video::{CompressVideo, ConvertVideo, VideoCodec, VideoFormat};
 
 use crate::{Destination, Error, FileKind, Job, Result, Task};

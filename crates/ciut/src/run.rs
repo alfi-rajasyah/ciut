@@ -203,16 +203,17 @@ fn print_entry(entry: &Entry) {
     match &entry.outcome {
         Some(Outcome::Done(report)) => {
             for output in &report.outputs {
-                // A download has no input to compare with.
+                let result = format_size(report.output_bytes());
+                let before = format_size(report.input_bytes);
+                let saved = report.saved_percent();
                 let sizes = if report.input_bytes == 0 {
+                    // A download has no input to compare with.
                     format_size(output.bytes)
+                } else if saved < 0.0 {
+                    // Only a conversion can be larger.
+                    format!("{before} -> {result}")
                 } else {
-                    format!(
-                        "{} -> {}, {:.0}% saved",
-                        format_size(report.input_bytes),
-                        format_size(report.output_bytes()),
-                        report.saved_percent(),
-                    )
+                    format!("{before} -> {result}, {saved:.0}% saved")
                 };
                 let path = printable(&output.path.to_string_lossy());
                 print_line(&format!("{label}: {sizes}, {path}"));

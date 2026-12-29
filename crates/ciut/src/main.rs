@@ -1,6 +1,8 @@
+mod av;
 mod compress;
 mod doctor;
 mod download;
+mod files;
 mod run;
 
 use std::{panic, process::ExitCode, sync::Arc, thread};
@@ -30,6 +32,12 @@ struct Cli {
 enum Command {
     /// Make images, videos, and audio files smaller.
     Compress(compress::Args),
+    /// Save the part of a video or audio file between two times.
+    Trim(av::TrimArgs),
+    /// Make an animated GIF from a video.
+    Gif(av::GifArgs),
+    /// Save the sound of a video, or convert an audio file.
+    Audio(av::AudioArgs),
     /// Save video or audio from a web page. Uses your yt-dlp and FFmpeg.
     Download(download::Args),
     /// Check the optional programs, or create a report for a bug.
@@ -60,6 +68,9 @@ fn run(command: Option<Command>, log: Arc<Log>) -> Result<ExitCode, ConfigError>
     let config = Config::load();
     Ok(match command {
         Some(Command::Compress(args)) => compress::run(args, &config?, &log),
+        Some(Command::Trim(args)) => av::trim(args, &config?, &log),
+        Some(Command::Gif(args)) => av::gif(args, &config?, &log),
+        Some(Command::Audio(args)) => av::audio(args, &config?, &log),
         Some(Command::Download(args)) => download::run(args, &config?, &log),
         // Must work with an invalid configuration, to help with exactly that.
         Some(Command::Doctor(args)) => doctor::run(args, &config, &log),

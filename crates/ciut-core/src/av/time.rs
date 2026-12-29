@@ -1,5 +1,34 @@
 use std::time::Duration;
 
+use crate::{Error, Result};
+
+/// A part of a video or audio file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TimeRange {
+    pub start: Duration,
+    /// `None` is the end of the file.
+    pub end: Option<Duration>,
+}
+
+impl TimeRange {
+    /// Start and length in seconds, for a file that is `duration` seconds long.
+    pub(super) fn within(self, duration: f64) -> Result<(f64, f64)> {
+        let start = self.start.as_secs_f64();
+        let end = self
+            .end
+            .map_or(duration, |end| end.as_secs_f64().min(duration));
+        if self.end.is_some_and(|end| end <= self.start) {
+            return Err(Error::InvalidOptions("the end is before the start".into()));
+        }
+        if start >= duration {
+            return Err(Error::InvalidOptions(
+                "the start is after the end of the file".into(),
+            ));
+        }
+        Ok((start, end - start))
+    }
+}
+
 /// The text is not a time such as `1:30`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("expected a time such as 90, 1:30, or 01:02:03.5")]
@@ -77,5 +106,18 @@ mod tests {
         ] {
             assert_eq!(parse_time(bad), Err(ParseTimeError), "{bad}");
         }
+    }
+
+    #[test]
+    fn limits_a_range_to_the_file() {
+        let range = |start, end: Option<u64>| TimeRange {
+            start: Duration::from_secs(start),
+            end: end.map(Duration::from_secs),
+        };
+        assert_eq!(range(2, Some(5)).within(10.0).unwrap(), (2.0, 3.0));
+        assert_eq!(range(2, Some(50)).within(10.0).unwrap(), (2.0, 8.0));
+        assert_eq!(range(2, None).within(10.0).unwrap(), (2.0, 8.0));
+        assert!(range(5, Some(5)).within(10.0).is_err());
+        assert!(range(10, None).within(10.0).is_err());
     }
 }

@@ -1,5 +1,7 @@
 use std::{
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     io::Cursor,
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -110,6 +112,16 @@ fn png() -> Vec<u8> {
     let mut data = Cursor::new(Vec::new());
     picture().write_to(&mut data, ImageFormat::Png).unwrap();
     data.into_inner()
+}
+
+/// The folders with programs, except the ones that have `program`. Windows also finds the library
+/// of OpenTUI with this variable, so it cannot be empty.
+fn path_without(program: &str) -> OsString {
+    let path = env::var_os("PATH").unwrap_or_default();
+    let names = [program.to_owned(), format!("{program}.exe")];
+    let folders = env::split_paths(&path)
+        .filter(|folder| !names.iter().any(|name| folder.join(name).exists()));
+    env::join_paths(folders).unwrap()
 }
 
 fn code(output: &Output) -> i32 {
@@ -334,6 +346,7 @@ fn download_checks_its_options_first() {
         &[url, "-o", "video.mkv", "--format", "mp4"],
         &[url, "-o", "video.mp4", "--subs", "en"],
         &[url, "--items", "3-1"],
+        &[url, "--compress=tiny"],
     ] {
         let args = [&["download"], args].concat();
         assert_eq!(code(&sandbox.ciut(&args)), 2, "{args:?}");
@@ -343,14 +356,7 @@ fn download_checks_its_options_first() {
 #[test]
 fn download_explains_a_missing_program() {
     let sandbox = Sandbox::new();
-    // Windows also finds the library of OpenTUI with this variable, so it cannot be empty.
-    let path = env::var_os("PATH").unwrap_or_default();
-    let folders = env::split_paths(&path).filter(|folder| {
-        !["yt-dlp", "yt-dlp.exe"]
-            .iter()
-            .any(|name| folder.join(name).exists())
-    });
-    let path = env::join_paths(folders).unwrap();
+    let path = path_without("yt-dlp");
     let url = "https://example.com/secret";
     for info in [&[][..], &["--info"]] {
         let args = [&["download", url], info].concat();
@@ -359,4 +365,40 @@ fn download_explains_a_missing_program() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("To install it"));
     }
     assert!(!sandbox.log().contains("secret"));
+}
+
+#[test]
+fn video_commands_check_their_options_first() {
+    let sandbox = Sandbox::new();
+    sandbox.write("a.mp4", b"not a video");
+    for args in [
+        &["trim", "a.mp4"][..],
+        &["trim", "a.mp4", "--from", "1:99"],
+        &["audio", "a.mp4", "--format", "wav"],
+        &["audio", "a.mp4", "--bitrate", "9000k"],
+        &["gif", "a.mp4", "--fps", "fast"],
+    ] {
+        assert_eq!(code(&sandbox.ciut(args)), 2, "{args:?}");
+    }
+}
+
+#[test]
+fn video_commands_explain_a_missing_ffmpeg() {
+    let sandbox = Sandbox::new();
+    sandbox.write("a.mp4", b"not a video");
+    for args in [
+        &["trim", "a.mp4", "--to", "5"][..],
+        &["audio", "a.mp4"],
+        &["gif", "a.mp4"],
+        &["compress", "a.mp4"],
+    ] {
+        let output = sandbox
+            .command(args)
+            .env("PATH", path_without("ffprobe"))
+            .output()
+            .unwrap();
+        assert_eq!(code(&output), 3, "{args:?}");
+        let message = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(message.contains("FFmpeg is not installed"), "{message}");
+    }
 }
