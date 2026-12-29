@@ -1,5 +1,7 @@
 mod compress;
 mod doctor;
+mod download;
+mod run;
 
 use std::{panic, process::ExitCode, sync::Arc, thread};
 
@@ -26,8 +28,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Make files smaller. Supports JPG and PNG.
+    /// Make images, videos, and audio files smaller.
     Compress(compress::Args),
+    /// Save video or audio from a web page. Uses your yt-dlp and FFmpeg.
+    Download(download::Args),
     /// Check the optional programs, or create a report for a bug.
     Doctor(doctor::Args),
 }
@@ -56,6 +60,7 @@ fn run(command: Option<Command>, log: Arc<Log>) -> Result<ExitCode, ConfigError>
     let config = Config::load();
     Ok(match command {
         Some(Command::Compress(args)) => compress::run(args, &config?, &log),
+        Some(Command::Download(args)) => download::run(args, &config?, &log),
         // Must work with an invalid configuration, to help with exactly that.
         Some(Command::Doctor(args)) => doctor::run(args, &config, &log),
         None => match ciut_tui::run(config?, log) {
