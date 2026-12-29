@@ -1,13 +1,14 @@
 //! What the screen shows and how it reacts to the user. It draws nothing.
 
-use std::{io, path::PathBuf};
+use std::{io, path::PathBuf, sync::Arc};
 
-use ciut_core::{Config, Event, FileKind, Preset, Queue};
+use ciut_core::{Config, ConfigError, Event, FileKind, Log, Preset, Queue, Theme, ToolCheck};
 use opentui::input::{KeyCode, KeyEvent};
 
 use crate::{
     actions::{Action, Options},
     browser::{self, Browser, Entry, File},
+    commands::Command,
     jobs::Jobs,
     line_edit::{LineEdit, is_plain},
     paths,
@@ -32,7 +33,7 @@ pub enum Focus {
 
 #[derive(Clone, Copy)]
 pub enum Question {
-    ReplaceOriginals,
+    ReplaceOriginals(Action),
     Quit,
 }
 
@@ -42,10 +43,32 @@ pub enum Overlay {
     Details,
     Confirm(Question),
     OpenPath(LineEdit),
+    Find(Find),
+    /// `None` while the check runs.
+    Doctor(Option<Vec<ToolCheck>>),
+}
+
+#[derive(Default)]
+pub struct Find {
+    pub query: LineEdit,
+    pub cursor: usize,
+}
+
+/// Changes settings in the configuration file. Tests use another function.
+pub type SaveSettings = fn(&dyn Fn(&mut Config)) -> Result<Config, ConfigError>;
+
+pub struct Setup {
+    pub folder: PathBuf,
+    pub config: Config,
+    pub queue: Queue,
+    pub log: Arc<Log>,
+    pub save_settings: SaveSettings,
 }
 
 pub struct Model {
     pub text: &'static Text,
+    pub theme: Theme,
+    save_settings: SaveSettings,
     pub browser: Browser,
     /// In the order the user selected them.
     pub selection: Vec<File>,
@@ -60,33 +83,34 @@ pub struct Model {
     pub focus: Focus,
     pub overlay: Option<Overlay>,
     pub notice: Option<Notice>,
+    /// The screen must check the optional programs and answer with [`Model::tools_checked`].
+    pub wants_tool_check: bool,
     pub quit: bool,
 }
 
 impl Model {
-    pub fn new(
-        folder: PathBuf,
-        text: &'static Text,
-        config: &Config,
-        queue: Queue,
-    ) -> io::Result<Self> {
+    pub fn new(setup: Setup) -> io::Result<Self> {
+        let config = setup.config;
         Ok(Self {
-            text,
-            browser: Browser::new(folder)?,
+            text: Text::of(config.language),
+            theme: config.theme,
+            save_settings: setup.save_settings,
+            browser: Browser::new(setup.folder)?,
             selection: Vec::new(),
             shows_selection: false,
             selection_cursor: 0,
             action_cursor: 0,
-            option_cursor: preset_index(config.preset),
+            option_cursor: config.preset as usize,
             options: Options {
                 preset: config.preset,
                 in_place: false,
-                output_dir: config.output_dir.clone(),
+                output_dir: config.output_dir,
             },
-            jobs: Jobs::new(queue),
+            jobs: Jobs::new(setup.queue, setup.log),
             focus: Focus::Files,
             overlay: None,
             notice: None,
+            wants_tool_check: false,
             quit: false,
         })
     }
@@ -115,6 +139,12 @@ impl Model {
         }
     }
 
+    pub fn tools_checked(&mut self, checks: Vec<ToolCheck>) {
+        if let Some(Overlay::Doctor(result)) = &mut self.overlay {
+            *result = Some(checks);
+        }
+    }
+
     pub fn list_cursor(&self) -> usize {
         if self.shows_selection {
             self.selection_cursor
@@ -134,7 +164,7 @@ impl Model {
     pub fn key(&mut self, key: &KeyEvent) {
         self.notice = None;
         match &mut self.overlay {
-            Some(Overlay::Help | Overlay::Details) => self.overlay = None,
+            Some(Overlay::Help | Overlay::Details | Overlay::Doctor(_)) => self.overlay = None,
             Some(Overlay::Confirm(question)) => {
                 let question = *question;
                 match key.code {
@@ -155,6 +185,26 @@ impl Model {
                 }
                 _ => line.key(key),
             },
+            Some(Overlay::Find(find)) => {
+                let commands = Command::find(find.query.text(), self.text);
+                match key.code {
+                    KeyCode::Escape => self.overlay = None,
+                    KeyCode::Up => find.cursor = find.cursor.saturating_sub(1),
+                    KeyCode::Down => {
+                        find.cursor = (find.cursor + 1).min(commands.len().saturating_sub(1));
+                    }
+                    KeyCode::Enter => {
+                        if let Some(&command) = commands.get(find.cursor) {
+                            self.overlay = None;
+                            self.command(command);
+                        }
+                    }
+                    _ => {
+                        find.query.key(key);
+                        find.cursor = 0;
+                    }
+                }
+            }
             None => self.main_key(key),
         }
     }
@@ -163,6 +213,7 @@ impl Model {
         self.notice = None;
         match &mut self.overlay {
             Some(Overlay::OpenPath(line)) => line.insert(text),
+            Some(Overlay::Find(find)) => find.query.insert(text),
             // Dropped text must not answer a question.
             Some(Overlay::Confirm(_)) => {}
             _ => {
@@ -187,10 +238,8 @@ impl Model {
             KeyCode::End => self.move_cursor(isize::MAX),
             KeyCode::Char('o') => self.overlay = Some(Overlay::OpenPath(LineEdit::default())),
             KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
-            KeyCode::Char('q') if self.jobs.active() > 0 => {
-                self.overlay = Some(Overlay::Confirm(Question::Quit));
-            }
-            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('/') => self.overlay = Some(Overlay::Find(Find::default())),
+            KeyCode::Char('q') => self.request_quit(),
             KeyCode::Char('X') => self.jobs.cancel_all(),
             KeyCode::Char('c') => self.jobs.clear_finished(),
             KeyCode::Escape if self.focus != Focus::Files => self.focus = Focus::Files,
@@ -317,39 +366,117 @@ impl Model {
         }
     }
 
-    fn request_run(&mut self) {
-        if self.options.in_place && !self.targets().is_empty() {
-            self.overlay = Some(Overlay::Confirm(Question::ReplaceOriginals));
-        } else {
-            self.run();
+    fn command(&mut self, command: Command) {
+        match command {
+            Command::Run(action) => self.request_run_of(action),
+            Command::UsePreset(preset) => {
+                self.options.preset = preset;
+                self.option_cursor = preset as usize;
+            }
+            Command::SelectAll => {
+                self.shows_selection = false;
+                self.toggle_all();
+            }
+            Command::Unselect => self.selection.clear(),
+            Command::ShowSelected => {
+                self.shows_selection = !self.shows_selection;
+                self.focus = Focus::Files;
+            }
+            Command::Open => self.overlay = Some(Overlay::OpenPath(LineEdit::default())),
+            Command::ToggleHidden => self.browser.toggle_hidden(),
+            Command::CancelAll => self.jobs.cancel_all(),
+            Command::ClearFinished => self.jobs.clear_finished(),
+            Command::SaveHere => {
+                let folder = self.browser.folder().to_owned();
+                self.save(move |config| config.output_dir = Some(folder.clone()));
+            }
+            Command::SaveBeside => self.save(|config| config.output_dir = None),
+            Command::Doctor => {
+                self.overlay = Some(Overlay::Doctor(None));
+                self.wants_tool_check = true;
+            }
+            Command::UseTheme(theme) => self.save(move |config| config.theme = theme),
+            Command::UseLanguage(language) => {
+                self.save(move |config| config.language = language);
+            }
+            Command::Help => self.overlay = Some(Overlay::Help),
+            Command::Quit => self.request_quit(),
         }
+    }
+
+    /// Changes a setting now, also if the file cannot be written.
+    fn save(&mut self, change: impl Fn(&mut Config)) {
+        let mut config = Config {
+            output_dir: self.options.output_dir.take(),
+            theme: self.theme,
+            language: self.text.language,
+            ..Config::default()
+        };
+        change(&mut config);
+        self.options.output_dir = config.output_dir;
+        self.theme = config.theme;
+        self.text = Text::of(config.language);
+        if let Err(error) = (self.save_settings)(&change) {
+            let error = error.to_string();
+            let reason = error.lines().next().unwrap_or_default();
+            self.notice = Some(Notice {
+                text: format!("{}: {reason}", self.text.cannot_save_settings),
+                is_error: true,
+            });
+        }
+    }
+
+    fn request_quit(&mut self) {
+        if self.jobs.active() > 0 {
+            self.overlay = Some(Overlay::Confirm(Question::Quit));
+        } else {
+            self.quit = true;
+        }
+    }
+
+    /// Runs the action under the cursor of the Actions panel.
+    fn request_run(&mut self) {
+        let actions = Action::for_files(&self.targets());
+        match actions.get(self.action_cursor).or(actions.first()) {
+            Some(&action) => self.request_run_of(action),
+            None => self.report_no_action(),
+        }
+    }
+
+    fn request_run_of(&mut self, action: Action) {
+        if !Action::for_files(&self.targets()).contains(&action) {
+            self.report_no_action();
+        } else if self.options.in_place {
+            self.overlay = Some(Overlay::Confirm(Question::ReplaceOriginals(action)));
+        } else {
+            self.run(action);
+        }
+    }
+
+    fn report_no_action(&mut self) {
+        let text = if self.targets().is_empty() {
+            self.text.select_first
+        } else {
+            self.text.no_actions
+        };
+        self.notice = Some(Notice {
+            text: text.into(),
+            is_error: true,
+        });
     }
 
     fn confirmed(&mut self, question: Question) {
         match question {
-            Question::ReplaceOriginals => self.run(),
+            Question::ReplaceOriginals(action) => self.run(action),
             Question::Quit => self.quit = true,
         }
     }
 
-    fn run(&mut self) {
+    fn run(&mut self, action: Action) {
         let files = self.targets();
-        let actions = Action::for_files(&files);
-        let Some(action) = actions.get(self.action_cursor).or(actions.first()) else {
-            let text = if files.is_empty() {
-                self.text.select_first
-            } else {
-                self.text.no_actions
-            };
-            self.notice = Some(Notice {
-                text: text.into(),
-                is_error: true,
-            });
-            return;
-        };
         for file in &files {
             self.jobs
-                .submit(file.name(), action.job(file, &self.options));
+                .submit(action, file.name(), action.job(file, &self.options));
         }
         self.selection.clear();
         self.shows_selection = false;
@@ -474,11 +601,4 @@ impl Model {
             Some(FileKind::Audio) => self.text.audio,
         }
     }
-}
-
-pub fn preset_index(preset: Preset) -> usize {
-    Preset::ALL
-        .iter()
-        .position(|other| *other == preset)
-        .unwrap_or_default()
 }
