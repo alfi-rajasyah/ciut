@@ -1,6 +1,6 @@
 //! Every text that the user sees, so a language is one value of [`Text`].
 
-use ciut_core::{Error, Language};
+use ciut_core::{Error, Language, Tool, download::DownloadError};
 
 pub struct Text {
     pub language: Language,
@@ -399,8 +399,34 @@ fn error_in_indonesian(error: &Error) -> String {
         }
         Error::OutputExists => "file hasil sudah ada".into(),
         Error::InputChanged => "file asli berubah selama proses, jadi tidak ditimpa".into(),
+        Error::Download(error) => download_error_in_indonesian(error),
         Error::Failed(detail) => format!("proses gagal: {detail}"),
         Error::Crashed => "proses berhenti karena bug di Ciut".into(),
+        other => other.to_string(),
+    }
+}
+
+fn download_error_in_indonesian(error: &DownloadError) -> String {
+    match error {
+        DownloadError::InvalidUrl => {
+            "masukkan alamat lengkap yang diawali http:// atau https://".into()
+        }
+        DownloadError::NoVideo => "tidak ada video di alamat ini".into(),
+        DownloadError::Unavailable => {
+            "video ini privat, sudah dihapus, atau tidak tersedia di wilayah ini".into()
+        }
+        DownloadError::LoginRequired => {
+            "situs ini meminta login, dan Ciut tidak mendukungnya".into()
+        }
+        DownloadError::Drm => "video ini dilindungi DRM, dan Ciut tidak mendukungnya".into(),
+        DownloadError::Live => "video ini sedang live atau belum dimulai".into(),
+        DownloadError::Playlist => "alamat ini playlist, buka dulu untuk memilih video".into(),
+        DownloadError::FormatUnavailable => "video ini tidak tersedia dalam format itu".into(),
+        DownloadError::Network => "koneksi ke situs gagal, coba lagi untuk melanjutkan".into(),
+        DownloadError::YtDlp(detail) => format!(
+            "{detail}\nyt-dlp versi baru mungkin mengatasi ini: {}",
+            Tool::YtDlp.install_hint()
+        ),
         other => other.to_string(),
     }
 }

@@ -15,10 +15,12 @@ mozjpeg = "0.10.13"
 oxipng = { version = "10.2.1", default-features = false, features = ["parallel"] }
 process-wrap = { version = "11.1.0", default-features = false, features = ["std", "process-group", "job-object"] }
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 tempfile = "3.27.0"
 thiserror = "2.0.27"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
 toml_edit = { version = "0.25.22", default-features = false, features = ["parse", "display"] }
+url = "2.5.9"
 
 [lints]
 workspace = true

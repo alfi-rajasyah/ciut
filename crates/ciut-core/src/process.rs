@@ -28,6 +28,8 @@ pub(crate) struct Exit {
     pub stderr: String,
 }
 
+// The FFmpeg engine will use this.
+#[allow(dead_code)]
 /// Runs a program without input and calls `on_line` for each line that it prints to stdout.
 ///
 /// Stops the program, and all programs that it started, if the job is cancelled. Returns an

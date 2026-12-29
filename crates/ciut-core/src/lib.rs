@@ -7,6 +7,7 @@
 mod compress;
 mod config;
 mod doctor;
+pub mod download;
 mod error;
 mod file_kind;
 pub mod image;
@@ -16,8 +17,6 @@ mod mode;
 mod output;
 mod paths;
 mod preset;
-// The FFmpeg and yt-dlp engines will use this.
-#[allow(dead_code)]
 mod process;
 mod queue;
 mod size;
