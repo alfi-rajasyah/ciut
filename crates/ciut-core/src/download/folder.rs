@@ -20,7 +20,17 @@ const KEEP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 pub(super) struct WorkFolder {
     path: PathBuf,
     /// Held while the folder is in use, also against another Ciut.
-    lock: File,
+    lock: Lock,
+}
+
+struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Closing the file is not enough. A program that starts at this moment on another thread
+        // has a copy of the open file for a short time, and the copy would keep the lock.
+        let _ = self.0.unlock();
+    }
 }
 
 impl WorkFolder {
@@ -80,11 +90,11 @@ impl WorkFolder {
 }
 
 /// `None` if the folder is in use.
-fn lock(folder: &Path) -> io::Result<Option<File>> {
+fn lock(folder: &Path) -> io::Result<Option<Lock>> {
     // Opening it for writing also marks the folder as used today.
     let file = File::create(folder.join(LOCK))?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => Ok(Some(Lock(file))),
         Err(fs::TryLockError::WouldBlock) => Ok(None),
         Err(fs::TryLockError::Error(error)) => Err(error),
     }
@@ -143,6 +153,32 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn closes_while_other_programs_start() {
+        use std::{process::Command, thread};
+
+        use crate::{CancelToken, process};
+
+        let parent = tempfile::tempdir().unwrap();
+        let folder = WorkFolder::open(parent.path(), &1).unwrap();
+        fs::write(folder.path().join("media.part"), "half").unwrap();
+        folder.keep();
+        thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..50 {
+                        process::run(Command::new("true"), &CancelToken::default(), |_| {})
+                            .unwrap();
+                    }
+                });
+            }
+            for _ in 0..500 {
+                WorkFolder::open(parent.path(), &1).unwrap().keep();
+            }
+        });
+    }
+
+    #[test]
     fn deletes_only_old_downloads() {
         let parent = tempfile::tempdir().unwrap();
         let other = parent.path().join(".ciut-download-notes");
@@ -152,7 +188,7 @@ mod tests {
             fs::write(folder.path().join("media.part"), "half").unwrap();
             if key == 1 {
                 let old = SystemTime::now() - 2 * KEEP;
-                folder.lock.set_modified(old).unwrap();
+                folder.lock.0.set_modified(old).unwrap();
             }
             folder.keep();
         }
