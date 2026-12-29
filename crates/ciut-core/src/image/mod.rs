@@ -6,6 +6,7 @@ mod edit;
 mod exif;
 mod input;
 pub(crate) mod jpeg;
+pub(crate) mod pdf;
 mod picture;
 mod png;
 mod step;

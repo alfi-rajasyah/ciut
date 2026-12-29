@@ -1,25 +1,43 @@
 //! Lossless compression of streams.
 
 use libdeflater::{CompressionLvl, Compressor};
+use qpdf::{QPdf, QPdfStream};
 
 /// Above this size, the best level costs too much time for what it saves.
 const LARGE: usize = 8 << 20;
 
 /// The shape of raw pixels.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Rows {
-    pub(super) width: usize,
-    pub(super) channels: usize,
+pub(in crate::pdf) struct Rows {
+    pub(in crate::pdf) width: usize,
+    pub(in crate::pdf) channels: usize,
 }
 
-pub(super) struct Packed {
-    pub(super) data: Vec<u8>,
+pub(in crate::pdf) struct Packed {
+    pub(in crate::pdf) data: Vec<u8>,
     /// Whether the rows have PNG filters.
-    pub(super) filtered: bool,
+    pub(in crate::pdf) filtered: bool,
+}
+
+impl Packed {
+    /// Makes this the data of `stream`. `rows` must be the same as for [`pack`].
+    pub(in crate::pdf) fn store(&self, pdf: &QPdf, stream: &QPdfStream, rows: Option<Rows>) {
+        let params = match rows.filter(|_| self.filtered) {
+            Some(rows) => pdf
+                .new_dictionary_from([
+                    ("/Predictor", pdf.new_integer(15)),
+                    ("/Columns", pdf.new_integer(rows.width as i64)),
+                    ("/Colors", pdf.new_integer(rows.channels as i64)),
+                ])
+                .into(),
+            None => pdf.new_null(),
+        };
+        stream.replace_data(&self.data, pdf.new_name("/FlateDecode"), params);
+    }
 }
 
 /// Compresses data. With `rows`, it also tries filters that make smooth pixels smaller.
-pub(super) fn pack(data: &[u8], rows: Option<Rows>) -> Packed {
+pub(in crate::pdf) fn pack(data: &[u8], rows: Option<Rows>) -> Packed {
     let plain = Packed {
         data: deflate(data),
         filtered: false,

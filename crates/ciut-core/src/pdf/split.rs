@@ -1,17 +1,13 @@
 use std::{
-    num::NonZeroUsize,
     path::{Path, PathBuf},
-    sync::{
-        OnceLock,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
-    thread,
+    sync::OnceLock,
 };
 
 use super::{
     Pages, Password,
     assemble::{self, Pick},
     document::{check, error, is_clean, open, warn_about, warn_about_damage, write, writer},
+    parallel,
 };
 use crate::{Context, Destination, Error, Job, OutputFile, Result, Task};
 
@@ -82,7 +78,6 @@ impl Split {
         part: &Part,
         input_is_clean: &OnceLock<bool>,
     ) -> Result<(OutputFile, bool)> {
-        cx.check_cancelled()?;
         let password = self.password.as_ref();
         let pdf = open(input, password)?;
         let picks: Vec<Pick> = part
@@ -111,45 +106,13 @@ impl Task for Split {
             parts
         };
 
-        let next = AtomicUsize::new(0);
-        let done = AtomicUsize::new(0);
-        let failed = AtomicBool::new(false);
         let input_is_clean = OnceLock::new();
-        let work = || -> Result<Vec<(usize, OutputFile, bool)>> {
-            let mut files = Vec::new();
-            while !failed.load(Ordering::Relaxed) {
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                let Some(part) = parts.get(index) else {
-                    break;
-                };
-                match self.write_part(cx, input, part, &input_is_clean) {
-                    Ok((file, clean)) => files.push((index, file, clean)),
-                    Err(error) => {
-                        failed.store(true, Ordering::Relaxed);
-                        return Err(error);
-                    }
-                }
-                let done = done.fetch_add(1, Ordering::Relaxed) + 1;
-                cx.progress(done as f32 / parts.len() as f32);
-            }
-            Ok(files)
-        };
-        let threads = thread::available_parallelism()
-            .map_or(1, NonZeroUsize::get)
-            .min(8)
-            .min(parts.len());
-        let results: Vec<_> = thread::scope(|scope| {
-            let running: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
-            running.into_iter().map(|thread| thread.join()).collect()
-        });
-        let mut files = Vec::with_capacity(parts.len());
-        for result in results {
-            files.extend(result.unwrap_or(Err(Error::Crashed))?);
-        }
-        files.sort_unstable_by_key(|(index, ..)| *index);
-        if files.iter().any(|(.., clean)| !clean) {
+        let files = parallel::run(cx, parts.len(), 8, |index| {
+            self.write_part(cx, input, &parts[index], &input_is_clean)
+        })?;
+        if files.iter().any(|(_, clean)| !clean) {
             warn_about_damage(cx);
         }
-        Ok(files.into_iter().map(|(_, file, _)| file).collect())
+        Ok(files.into_iter().map(|(file, _)| file).collect())
     }
 }

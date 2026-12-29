@@ -113,6 +113,15 @@ fn add_metadata(image: &mut RawImage, picture: &Picture) {
     }
 }
 
+/// Adds the number of pixels per meter to a file that has none.
+pub(super) fn insert_density(file: &mut Vec<u8>, per_meter: u32) {
+    let [a, b, c, d] = per_meter.to_be_bytes();
+    let mut chunk = Vec::new();
+    push_chunk(&mut chunk, *b"pHYs", &[a, b, c, d, a, b, c, d, 1]);
+    // After the signature and the header, which always have the same size.
+    file.splice(33..33, chunk);
+}
+
 /// Removes metadata without a change to the pixels.
 pub(super) fn strip(data: &[u8]) -> Vec<u8> {
     /// Everything that changes how the picture looks, also as an animation.
