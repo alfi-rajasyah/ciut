@@ -18,7 +18,7 @@ mod queue;
 mod size;
 
 pub use compress::compress;
-pub use config::{Config, ConfigError};
+pub use config::{Config, ConfigError, Language, Theme};
 pub use error::{Error, Result};
 pub use file_kind::FileKind;
 pub use job::{CancelToken, Context, Job, Outcome, Report, Task};

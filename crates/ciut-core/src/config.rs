@@ -1,11 +1,13 @@
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     num::NonZeroUsize,
     path::{Path, PathBuf},
     thread,
 };
 
 use serde::{Deserialize, Deserializer, de::Error as _};
+use toml_edit::{DocumentMut, Value};
 
 use crate::{Preset, paths};
 
@@ -22,12 +24,57 @@ pub struct Config {
     pub output_dir: Option<PathBuf>,
     /// Number of jobs that run at the same time.
     pub jobs: Option<NonZeroUsize>,
+    /// Colors of the terminal UI.
+    pub theme: Theme,
+    /// Language of the terminal UI.
+    pub language: Language,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+    NoColor,
+}
+
+impl Theme {
+    /// The name in the configuration file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+            Self::NoColor => "no-color",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub enum Language {
+    #[default]
+    #[serde(rename = "en")]
+    English,
+    #[serde(rename = "id")]
+    Indonesian,
+}
+
+impl Language {
+    /// The name in the configuration file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::Indonesian => "id",
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("cannot read the configuration file {}: {source}", path.display())]
     Read { path: PathBuf, source: io::Error },
+    #[error("cannot save the configuration file {}: {source}", path.display())]
+    Write { path: PathBuf, source: io::Error },
     /// The message names the line.
     #[error("the configuration file {} is not valid\n{source}", path.display())]
     Invalid {
@@ -46,20 +93,68 @@ impl Config {
     }
 
     pub fn load_from(path: &Path) -> Result<Self, ConfigError> {
-        let text = match fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(source) => {
-                return Err(ConfigError::Read {
-                    path: path.to_owned(),
-                    source,
-                });
-            }
-        };
-        toml::from_str(&text).map_err(|source| ConfigError::Invalid {
+        parse(path, &read(path)?)
+    }
+
+    /// Changes settings in the file and returns the new configuration.
+    ///
+    /// Reads the file again first, and touches only the settings that `change` changes. Comments
+    /// and edits that the user made in the meantime stay. A file that is not valid stays as it is.
+    pub fn update(change: impl FnOnce(&mut Self)) -> Result<Self, ConfigError> {
+        let path = paths::config_file().ok_or_else(|| ConfigError::Write {
+            path: "config.toml".into(),
+            source: io::Error::new(io::ErrorKind::NotFound, "no home folder"),
+        })?;
+        Self::update_in(&path, change)
+    }
+
+    pub fn update_in(path: &Path, change: impl FnOnce(&mut Self)) -> Result<Self, ConfigError> {
+        let text = read(path)?;
+        let old = parse(path, &text)?;
+        let mut new = old.clone();
+        change(&mut new);
+        if new == old {
+            return Ok(new);
+        }
+
+        let failed = |source| ConfigError::Write {
             path: path.to_owned(),
-            source: Box::new(source),
-        })
+            source,
+        };
+        let mut document: DocumentMut = text
+            .parse()
+            .map_err(|error| failed(io::Error::new(io::ErrorKind::InvalidData, error)))?;
+        if new.preset != old.preset {
+            set(&mut document, "preset", Some(new.preset.name().into()));
+        }
+        if new.output_dir != old.output_dir {
+            let folder = match &new.output_dir {
+                Some(folder) => Some(folder.to_str().ok_or_else(|| {
+                    failed(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "the folder name is not valid Unicode",
+                    ))
+                })?),
+                None => None,
+            };
+            set(&mut document, "output_dir", folder.map(Value::from));
+        }
+        if new.jobs != old.jobs {
+            let jobs = new.jobs.map(|jobs| Value::from(jobs.get() as i64));
+            set(&mut document, "jobs", jobs);
+        }
+        if new.theme != old.theme {
+            set(&mut document, "theme", Some(new.theme.name().into()));
+        }
+        if new.language != old.language {
+            set(&mut document, "language", Some(new.language.name().into()));
+        }
+
+        // Never save something that cannot be loaded, such as a relative folder.
+        let text = document.to_string();
+        let new = parse(path, &text)?;
+        replace(path, &text).map_err(failed)?;
+        Ok(new)
     }
 
     /// The number of jobs to run at the same time. The default stays low, because each job can
@@ -70,6 +165,52 @@ impl Config {
             NonZeroUsize::new(cores.min(4)).unwrap_or(NonZeroUsize::MIN)
         })
     }
+}
+
+/// Reads the file. A missing file is empty.
+fn read(path: &Path) -> Result<String, ConfigError> {
+    match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        result => result.map_err(|source| ConfigError::Read {
+            path: path.to_owned(),
+            source,
+        }),
+    }
+}
+
+fn parse(path: &Path, text: &str) -> Result<Config, ConfigError> {
+    toml::from_str(text).map_err(|source| ConfigError::Invalid {
+        path: path.to_owned(),
+        source: Box::new(source),
+    })
+}
+
+/// Sets or removes one setting, and keeps a comment behind it.
+fn set(document: &mut DocumentMut, key: &str, value: Option<Value>) {
+    let Some(mut value) = value else {
+        document.remove(key);
+        return;
+    };
+    if let Some(old) = document.get(key).and_then(|item| item.as_value()) {
+        *value.decor_mut() = old.decor().clone();
+    }
+    document[key] = value.into();
+}
+
+/// Replaces the file in one step, so a crash cannot leave half a file.
+fn replace(path: &Path, text: &str) -> io::Result<()> {
+    // Many people keep their settings elsewhere and link to them. Replace the real file.
+    let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let folder = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(folder)?;
+    let mut file = tempfile::NamedTempFile::new_in(folder)?;
+    file.write_all(text.as_bytes())?;
+    if let Ok(metadata) = fs::metadata(path) {
+        file.as_file().set_permissions(metadata.permissions())?;
+    }
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
 }
 
 impl<'de> Deserialize<'de> for Preset {
@@ -121,6 +262,7 @@ mod tests {
             "output_dir = \"small\"",
             "jobs = 0",
             "typo = 1",
+            "theme = \"pink\"",
             "jobs = ",
         ] {
             let error = load(&format!("# comment\n{wrong}"))
@@ -128,5 +270,44 @@ mod tests {
                 .to_string();
             assert!(error.contains("line 2"), "{error}");
         }
+    }
+
+    #[test]
+    fn update_keeps_comments_and_other_settings() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("new/config.toml");
+        // The first change creates the file.
+        let config = Config::update_in(&path, |config| config.theme = Theme::NoColor).unwrap();
+        assert_eq!(config.theme, Theme::NoColor);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "theme = \"no-color\"\n");
+
+        let text = "# mine\npreset = \"max\" # small\noutput_dir = \"~/out\"\njobs = 2\n";
+        fs::write(&path, text).unwrap();
+        let config = Config::update_in(&path, |config| {
+            config.preset = Preset::Light;
+            config.language = Language::Indonesian;
+            config.jobs = None;
+        })
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "# mine\npreset = \"light\" # small\noutput_dir = \"~/out\"\nlanguage = \"id\"\n"
+        );
+        assert_eq!(Config::load_from(&path).unwrap(), config);
+        assert_eq!(fs::read_dir(folder.path().join("new")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn update_never_replaces_or_writes_an_invalid_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("config.toml");
+        fs::write(&path, "preset = 'tiny'").unwrap();
+        assert!(Config::update_in(&path, |config| config.theme = Theme::Light).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "preset = 'tiny'");
+
+        fs::write(&path, "jobs = 2").unwrap();
+        let relative = |config: &mut Config| config.output_dir = Some("out".into());
+        assert!(Config::update_in(&path, relative).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "jobs = 2");
     }
 }
