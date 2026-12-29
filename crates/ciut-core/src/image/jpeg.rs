@@ -1,99 +1,150 @@
-use std::io::{BufWriter, Cursor, Write};
+use image::{ColorType, codecs::jpeg::JpegDecoder};
+use jpeg_encoder::SamplingFactor;
+use mozjpeg_rs::Subsampling;
+use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
 
-use image::{ColorType, DynamicImage, ImageError, codecs::jpeg::JpegDecoder};
-use mozjpeg::{ColorSpace, Compress, Marker, PixelDensity, PixelDensityUnit};
-
-use crate::{Context, Error, Mode, OutputFile, Preset, Result};
+use super::{
+    Quality,
+    picture::{MAX_DECODED_BYTES, Picture, Pixels, invalid, reader, too_large},
+};
+use crate::{Error, Result};
 
 pub(super) const SIGNATURE: &[u8] = b"\xff\xd8\xff";
 
-/// Rows between two checks for cancellation.
-const ROWS_PER_STEP: usize = 64;
+/// Limit of the format, for width and height.
+const MAX_SIDE: u32 = u16::MAX as u32;
 
-pub(super) fn compress(
-    data: &[u8],
-    mode: Mode,
-    cx: &Context<'_>,
-    output: &mut OutputFile,
-) -> Result<()> {
-    let (quality, chroma) = match mode {
-        Mode::Preset(Preset::Light) => (85.0, 1),
-        Mode::Preset(Preset::Balanced) => (75.0, 2),
-        Mode::Preset(Preset::Max) => (55.0, 2),
-        Mode::Lossless => {
-            return Err(Error::InvalidOptions("JPG has no lossless mode".into()));
-        }
-        Mode::Target { .. } => return Err(super::no_target()),
-    };
-    let header = Header::read(data)?;
-    if header.components == 4 {
-        // The decoder converts CMYK to RGB, which no longer matches the color profile.
-        return Err(Error::InvalidInput(
-            "CMYK images are not supported yet".into(),
-        ));
-    }
+/// From this quality, colors keep the full resolution.
+const FULL_CHROMA_QUALITY: u8 = 80;
 
-    let decoder = JpegDecoder::new(Cursor::new(data)).map_err(invalid)?;
-    let image = DynamicImage::from_decoder(decoder).map_err(invalid)?;
-    cx.check_cancelled()?;
-    cx.progress(0.3);
-
-    let color_space = match image.color() {
-        ColorType::L8 => ColorSpace::JCS_GRAYSCALE,
-        ColorType::Rgb8 => ColorSpace::JCS_RGB,
-        _ => return Err(Error::Unsupported),
-    };
-    let width = image.width() as usize;
-    let mut encoder = Compress::new(color_space);
-    encoder.set_size(width, image.height() as usize);
-    encoder.set_quality(quality);
-    encoder.set_progressive_mode();
-    if color_space == ColorSpace::JCS_RGB {
-        encoder.set_chroma_sampling_pixel_sizes((chroma, chroma), (chroma, chroma));
-    }
-    if let Some(density) = header.density {
-        encoder.set_pixel_density(density);
-    }
-
-    let mut encoder = encoder.start_compress(BufWriter::new(output))?;
-    for (marker, content) in header.metadata {
-        encoder.write_marker(marker, content);
-    }
-    let row_bytes = width * usize::from(image.color().bytes_per_pixel());
-    let pixels = image.as_bytes();
-    let mut written = 0;
-    for rows in pixels.chunks(row_bytes * ROWS_PER_STEP) {
-        cx.check_cancelled()?;
-        encoder.write_scanlines(rows)?;
-        written += rows.len();
-        cx.progress(0.3 + 0.4 * written as f32 / pixels.len() as f32);
-    }
-    encoder.finish()?.flush()?;
-    cx.progress(1.0);
-    Ok(())
+/// What a JPG file holds in addition to its pixels.
+#[derive(Clone, Default)]
+pub(super) struct Extras {
+    /// Unit, horizontal density, and vertical density, as in the file.
+    density: Option<[u8; 5]>,
+    /// The kind and the content of each segment.
+    metadata: Vec<(u8, Vec<u8>)>,
 }
 
-fn invalid(error: ImageError) -> Error {
-    match error {
-        ImageError::Limits(_) => Error::Failed("the image is too large".into()),
-        error => Error::InvalidInput(error.to_string()),
+pub(super) fn decode(data: &[u8]) -> Result<Picture> {
+    let header = Header::read(data)?;
+    let mut decoder = JpegDecoder::new(reader(data)).map_err(invalid)?;
+    let picture = if header.components == 4 {
+        Picture {
+            pixels: decode_cmyk(data, header.adobe)?,
+            ..Picture::metadata_only(&mut decoder)
+        }
+    } else {
+        Picture::decode(decoder)?
+    };
+    Ok(Picture {
+        jpeg: Some(header.extras),
+        ..picture
+    })
+}
+
+/// The `image` crate converts CMYK to RGB without the color profile.
+fn decode_cmyk(data: &[u8], inverted: bool) -> Result<Pixels> {
+    let damaged = |error| Error::InvalidInput(format!("{error}"));
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::CMYK);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(reader(data), options);
+    decoder.decode_headers().map_err(damaged)?;
+    let (width, height) = decoder.dimensions().ok_or(Error::Unsupported)?;
+    if width * height > MAX_DECODED_BYTES / 4 {
+        return Err(too_large());
     }
+    let mut data = decoder.decode().map_err(damaged)?;
+    // Adobe software stores the opposite of the ink.
+    if inverted {
+        data.iter_mut().for_each(|sample| *sample = 255 - *sample);
+    }
+    Ok(Pixels::Cmyk {
+        width: width as u32,
+        height: height as u32,
+        data,
+    })
+}
+
+pub(super) fn encode(picture: &Picture, quality: Quality) -> Result<Vec<u8>> {
+    let Quality::Lossy(quality) = quality else {
+        return Err(Error::InvalidOptions("JPG has no lossless mode".into()));
+    };
+    let (width, height) = picture.dimensions();
+    if width > MAX_SIDE || height > MAX_SIDE {
+        return Err(Error::InvalidOptions(format!(
+            "a JPG image can be at most {MAX_SIDE} pixels wide or high"
+        )));
+    }
+    let encoded = match &picture.pixels {
+        Pixels::Cmyk { data, .. } => {
+            let mut encoded = Vec::new();
+            let mut encoder = jpeg_encoder::Encoder::new(&mut encoded, quality);
+            encoder.set_progressive(true);
+            encoder.set_optimized_huffman_tables(true);
+            encoder.set_sampling_factor(SamplingFactor::F_1_1);
+            encoder
+                .encode(
+                    data,
+                    width as u16,
+                    height as u16,
+                    jpeg_encoder::ColorType::CmykAsYcck,
+                )
+                .map(|()| encoded)
+                .ok()
+        }
+        Pixels::Plain(image) => {
+            let encoder = mozjpeg_rs::Encoder::progressive_balanced()
+                .quality(quality)
+                .subsampling(if quality >= FULL_CHROMA_QUALITY {
+                    Subsampling::S444
+                } else {
+                    Subsampling::S420
+                });
+            match image.color() {
+                ColorType::L8 => encoder.encode_gray(image.as_bytes(), width, height),
+                ColorType::Rgb8 => encoder.encode_rgb(image.as_bytes(), width, height),
+                _ => encoder.encode_rgb(&image.to_rgb8(), width, height),
+            }
+            .ok()
+        }
+    }
+    .ok_or_else(|| Error::Failed("JPG encoding failed".into()))?;
+    let extras = picture.jpeg.clone().unwrap_or_default();
+    Ok(with_metadata(&encoded, &extras))
+}
+
+/// Adds the metadata after the JFIF segment, which both encoders write first.
+fn with_metadata(encoded: &[u8], extras: &Extras) -> Vec<u8> {
+    const JFIF_END: usize = 20;
+    let (start, rest) = encoded.split_at(JFIF_END);
+    let mut file = start.to_vec();
+    if let Some(density) = &extras.density {
+        file[13..18].copy_from_slice(density);
+    }
+    for (kind, content) in &extras.metadata {
+        file.extend([0xff, *kind]);
+        file.extend((content.len() as u16 + 2).to_be_bytes());
+        file.extend(content);
+    }
+    file.extend(rest);
+    file
 }
 
 /// The parts of a JPEG file that the decoder does not pass on.
-struct Header<'a> {
+struct Header {
     components: u8,
-    density: Option<PixelDensity>,
-    metadata: Vec<(Marker, &'a [u8])>,
+    /// Adobe software wrote the file.
+    adobe: bool,
+    extras: Extras,
 }
 
-impl<'a> Header<'a> {
-    fn read(data: &'a [u8]) -> Result<Self> {
+impl Header {
+    fn read(data: &[u8]) -> Result<Self> {
         let damaged = || Error::InvalidInput("the image is incomplete".into());
         let mut header = Self {
             components: 0,
-            density: None,
-            metadata: Vec::new(),
+            adobe: false,
+            extras: Extras::default(),
         };
         let mut rest = &data[2..];
         loop {
@@ -123,30 +174,19 @@ impl<'a> Header<'a> {
                 0xc0..=0xcf if !matches!(kind, 0xc4 | 0xc8 | 0xcc) => {
                     header.components = *content.get(5).ok_or_else(damaged)?;
                 }
-                0xe0 => header.density = density(content),
+                0xe0 => header.extras.density = density(content),
                 // Positions of extra images in the original file, which are wrong afterwards.
                 0xe2 if content.starts_with(b"MPF\0") => {}
-                // Color transform of the original encoder.
-                0xee => {}
-                0xe1..=0xef => header.metadata.push((Marker::APP(kind - 0xe0), content)),
-                0xfe => header.metadata.push((Marker::COM, content)),
+                // The encoder writes its own.
+                0xee => header.adobe |= content.starts_with(b"Adobe"),
+                0xe1..=0xef | 0xfe => header.extras.metadata.push((kind, content.to_vec())),
                 _ => {}
             }
         }
     }
 }
 
-fn density(jfif: &[u8]) -> Option<PixelDensity> {
-    let [b'J', b'F', b'I', b'F', 0, _, _, unit, x1, x2, y1, y2, ..] = jfif else {
-        return None;
-    };
-    Some(PixelDensity {
-        unit: match unit {
-            1 => PixelDensityUnit::Inches,
-            2 => PixelDensityUnit::Centimeters,
-            _ => PixelDensityUnit::PixelAspectRatio,
-        },
-        x: u16::from_be_bytes([*x1, *x2]),
-        y: u16::from_be_bytes([*y1, *y2]),
-    })
+fn density(jfif: &[u8]) -> Option<[u8; 5]> {
+    let content = jfif.strip_prefix(b"JFIF\0")?;
+    content.get(2..)?.first_chunk().copied()
 }

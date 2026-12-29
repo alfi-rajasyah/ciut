@@ -9,6 +9,10 @@ checksum() {
 }
 
 tail -n +2 manifest.csv | while IFS=, read -r path url _ sha256; do
+  # Small files that Ciut made are in Git and have no URL.
+  if [ -z "$url" ]; then
+    continue
+  fi
   file="files/$path"
   if [ -f "$file" ] && [ "$(checksum "$file")" = "$sha256" ]; then
     continue

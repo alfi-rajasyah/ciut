@@ -6,5 +6,7 @@ Ciut measures compression and correctness with a fixed set of public files.
 - Never use real documents that belong to a person or a company.
 - Record each file in `corpus/manifest.csv` with the columns
   `path,source_url,license,sha256`.
+- `corpus/images` holds small images for the automatic tests.
+  `corpus/make-images.sh` made them, and they have no URL in the manifest.
 - Do not commit large files. `bash scripts/fetch-corpus.sh` downloads them to
   `corpus/files/`, which Git ignores.
