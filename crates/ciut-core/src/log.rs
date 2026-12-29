@@ -8,7 +8,7 @@ use std::{
     time::SystemTime,
 };
 
-use crate::paths;
+use crate::{Outcome, paths};
 
 /// Two files of this size are the limit of 10 MB for all logs.
 const MAX_FILE_BYTES: u64 = 5_000_000;
@@ -59,6 +59,28 @@ impl Log {
             };
         }
         self.write(&line);
+    }
+
+    /// Logs how a job ended. `action` is its name in the CLI, such as `compress`.
+    pub fn outcome(&self, action: &'static str, outcome: &Outcome) {
+        use LogValue::{Number, Text};
+        let mut values = vec![("action", Text(action))];
+        match outcome {
+            Outcome::Done(report) => values.extend([
+                ("result", Text("done")),
+                ("input_bytes", Number(report.input_bytes)),
+                ("output_bytes", Number(report.output_bytes())),
+            ]),
+            Outcome::NotSmaller { input_bytes, .. } => values.extend([
+                ("result", Text("not_smaller")),
+                ("input_bytes", Number(*input_bytes)),
+            ]),
+            Outcome::Cancelled => values.push(("result", Text("cancelled"))),
+            Outcome::Failed(error) => {
+                values.extend([("result", Text("failed")), ("error", Text(error.code()))]);
+            }
+        }
+        self.event("job", &values);
     }
 
     /// Logs where a panic happened. Its message can contain data from a file, so it is left out.
