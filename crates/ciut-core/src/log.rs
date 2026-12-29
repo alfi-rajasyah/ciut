@@ -86,9 +86,32 @@ impl Log {
     /// Logs where a panic happened. Its message can contain data from a file, so it is left out.
     pub fn panic(&self, location: Option<&Location<'_>>) {
         match location {
-            Some(at) => self.write(&format!("panic at={}:{}", at.file(), at.line())),
+            Some(at) => {
+                let file = without_home(at.file());
+                self.write(&format!("panic at={file}:{}", at.line()));
+            }
             None => self.write("panic"),
         }
+    }
+
+    /// The last failed jobs and panics, oldest first.
+    pub fn recent_problems(&self, max: usize) -> Vec<String> {
+        let Some(file) = &self.0 else {
+            return Vec::new();
+        };
+        let file = file.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut problems: Vec<String> = [PREVIOUS, CURRENT]
+            .iter()
+            .filter_map(|name| fs::read(file.folder.join(name)).ok())
+            .flat_map(|text| {
+                String::from_utf8_lossy(&text)
+                    .lines()
+                    .filter(|line| line.contains(" result=failed ") || line.contains(" panic"))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        problems.split_off(problems.len().saturating_sub(max))
     }
 
     fn write(&self, text: &str) {
@@ -98,6 +121,17 @@ impl Log {
             .unwrap_or_else(PoisonError::into_inner)
             .write(&format!("{time} {text}\n"));
     }
+}
+
+/// Shortens the path of a dependency, such as `/home/me/.cargo/registry/src/x/png-1.0/src/a.rs`, to
+/// `png-1.0/src/a.rs`. The start contains the user name of whoever built Ciut.
+fn without_home(file: &str) -> String {
+    let parts: Vec<&str> = file.split(['/', '\\']).collect();
+    let start = match parts.iter().rposition(|part| *part == "src") {
+        Some(src) => src.saturating_sub(1),
+        None => parts.len() - 1,
+    };
+    parts[start..].join("/")
 }
 
 impl LogFile {
@@ -167,5 +201,31 @@ mod tests {
         assert_eq!(fs::read(folder.path().join(PREVIOUS)).unwrap(), old);
         let current = fs::read_to_string(folder.path().join(CURRENT)).unwrap();
         assert!(current.ends_with("Z start\n"));
+    }
+
+    #[test]
+    fn finds_recent_problems() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(
+            folder.path().join(PREVIOUS),
+            "a job result=failed error=io\n",
+        )
+        .unwrap();
+        let log = Log::open_in(folder.path());
+        log.event("start", &[]);
+        log.panic(None);
+        assert_eq!(log.recent_problems(9).len(), 2);
+        assert!(log.recent_problems(1)[0].ends_with("Z panic"));
+    }
+
+    #[test]
+    fn removes_the_home_folder_from_source_paths() {
+        for path in [
+            "/home/me/.cargo/registry/src/index-1/png-1.0/src/a.rs",
+            r"C:\Users\me\.cargo\registry\src\index-1\png-1.0\src\a.rs",
+        ] {
+            assert_eq!(without_home(path), "png-1.0/src/a.rs");
+        }
+        assert_eq!(without_home("/home/me/build.rs"), "build.rs");
     }
 }
