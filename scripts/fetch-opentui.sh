@@ -45,7 +45,7 @@ fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-curl -fL --retry 3 --silent --show-error -o "$tmp/opentui.zip" \
+curl -fL --retry 5 --retry-all-errors --silent --show-error -o "$tmp/opentui.zip" \
   "https://github.com/anomalyco/opentui/releases/download/v$version/opentui-native-v$version-$platform.zip"
 
 if command -v sha256sum >/dev/null; then
