@@ -13,6 +13,7 @@ humantime = "2.4.0"
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 mozjpeg = "0.10.13"
 oxipng = { version = "10.2.1", default-features = false, features = ["parallel"] }
+process-wrap = { version = "11.1.0", default-features = false, features = ["std", "process-group", "job-object"] }
 serde = { version = "1.0.230", features = ["derive"] }
 tempfile = "3.27.0"
 thiserror = "2.0.27"
