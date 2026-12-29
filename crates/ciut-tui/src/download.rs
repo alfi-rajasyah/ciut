@@ -1,9 +1,9 @@
 //! The dialog that turns an address into download jobs. It draws nothing.
 
-use std::{thread::JoinHandle, time::Duration};
+use std::{path::PathBuf, thread::JoinHandle, time::Duration};
 
 use ciut_core::{
-    CancelToken, Error, Result,
+    CancelToken, Destination, Error, Job, Preset, Result, compress,
     download::{
         AudioFormat, Container, Download, DownloadUrl, Entry, Format, Found, Placement, Playlist,
         Quality, Source, Subtitle, Subtitles, Video,
@@ -55,8 +55,27 @@ pub enum Step {
     Stay,
     Close,
     LookUp(DownloadUrl),
-    /// The title and the download of each video.
-    Submit(Vec<(String, Download)>),
+    Submit(Vec<Request>),
+}
+
+/// One video to save, with all choices of the user.
+#[derive(Clone)]
+pub struct Request {
+    pub title: String,
+    download: Download,
+    compress: Option<Preset>,
+}
+
+impl Request {
+    pub fn job(&self, folder: PathBuf) -> Result<Job> {
+        let (download, folder) = (self.download.clone(), Destination::Folder(folder));
+        match self.compress {
+            None => download.job(folder),
+            Some(preset) => download.job_then(folder, move |file| {
+                compress(file, preset, Destination::BesideInput)
+            }),
+        }
+    }
 }
 
 impl Dialog {
@@ -222,6 +241,7 @@ pub enum Field {
     Subtitles,
     SubtitlePlacement,
     Thumbnail,
+    Compress,
 }
 
 /// Chooses how to save one video, or all chosen videos of a playlist.
@@ -245,6 +265,8 @@ pub struct Form {
     pub language: Option<Subtitle>,
     pub subtitle_placement: Placement,
     pub thumbnail: Option<Placement>,
+    /// What to do with the downloaded file.
+    pub compress: Option<Preset>,
 }
 
 impl Form {
@@ -265,6 +287,7 @@ impl Form {
             language: None,
             subtitle_placement: Placement::default(),
             thumbnail: None,
+            compress: None,
         };
         form.resolution = form.resolutions()[0];
         form
@@ -295,6 +318,7 @@ impl Form {
             language: None,
             subtitle_placement: Placement::default(),
             thumbnail: None,
+            compress: None,
         }
     }
 
@@ -350,6 +374,7 @@ impl Form {
         if self.has_thumbnail {
             fields.push(Field::Thumbnail);
         }
+        fields.push(Field::Compress);
         fields
     }
 
@@ -427,6 +452,11 @@ impl Form {
                 let count = if self.holds_thumbnail() { 3 } else { 2 };
                 self.thumbnail = step(&choices[..count], &self.thumbnail, by);
             }
+            Field::Compress => {
+                let presets = Preset::ALL.into_iter().map(Some);
+                let choices: Vec<_> = [None].into_iter().chain(presets).collect();
+                self.compress = step(&choices, &self.compress, by);
+            }
         }
         if self.thumbnail == Some(Placement::Embedded) && !self.holds_thumbnail() {
             self.thumbnail = Some(Placement::Separate);
@@ -437,7 +467,7 @@ impl Form {
         self.is_audio || self.container != Container::Webm
     }
 
-    fn downloads(&self) -> Vec<(String, Download)> {
+    fn downloads(&self) -> Vec<Request> {
         let subtitles = self.language.as_ref().filter(|_| !self.is_audio);
         let subtitles = subtitles.map(|subtitle| Subtitles {
             languages: vec![subtitle.language.clone()],
@@ -449,7 +479,11 @@ impl Form {
                 let mut download = Download::new(source, self.format());
                 download.subtitles = subtitles.clone();
                 download.thumbnail = self.thumbnail;
-                (title, download)
+                Request {
+                    title,
+                    download,
+                    compress: self.compress,
+                }
             })
             .collect()
     }
@@ -508,7 +542,12 @@ mod tests {
         form.change(Field::Kind, 1);
         assert_eq!(
             form.fields(),
-            [Field::Kind, Field::Format, Field::Thumbnail]
+            [
+                Field::Kind,
+                Field::Format,
+                Field::Thumbnail,
+                Field::Compress
+            ]
         );
         assert_eq!(form.bytes(), None);
         form.change(Field::Format, 1);
@@ -523,5 +562,26 @@ mod tests {
         });
         assert_eq!(form.resolutions(), [None]);
         assert_eq!(form.containers(), [Container::Mp4, Container::Mkv]);
+    }
+
+    #[test]
+    fn creates_a_job_for_every_combination() {
+        let mut form = Form::for_video(video());
+        for (is_audio, container) in [
+            (false, Container::Mp4),
+            (false, Container::Webm),
+            (false, Container::Mkv),
+            (true, Container::Mp4),
+        ] {
+            (form.is_audio, form.container) = (is_audio, container);
+            for audio in AudioFormat::ALL {
+                form.audio = audio;
+                form.change(Field::Thumbnail, -1);
+                form.change(Field::Compress, 1);
+                for request in form.downloads() {
+                    assert!(request.job("folder".into()).is_ok());
+                }
+            }
+        }
     }
 }

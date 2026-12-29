@@ -853,6 +853,12 @@ impl Screen {
                     .map_or(text.none, |place| self.placement(place));
                 (text.thumbnail, value.into())
             }
+            Field::Compress => {
+                let preset = form
+                    .compress
+                    .map(|preset| self.model.text.presets[preset as usize]);
+                (text.compress, preset.unwrap_or(text.none).into())
+            }
         }
     }
 

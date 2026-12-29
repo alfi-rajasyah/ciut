@@ -5,11 +5,9 @@ use std::{
     sync::Arc,
 };
 
-use ciut_core::{
-    Destination, Event, EventKind, Job, JobId, Log, Outcome, Queue, download::Download,
-};
+use ciut_core::{Event, EventKind, Job, JobId, Log, Outcome, Queue};
 
-use crate::actions::Action;
+use crate::{actions::Action, download::Request};
 
 pub enum State {
     Waiting,
@@ -25,7 +23,7 @@ pub enum State {
 pub enum Work {
     Run(Action),
     Download {
-        download: Box<Download>,
+        request: Box<Request>,
         folder: PathBuf,
     },
 }
@@ -96,10 +94,10 @@ impl Jobs {
         self.submit(Work::Run(action), name, job);
     }
 
-    pub fn download(&mut self, title: String, download: Download, folder: PathBuf) {
-        let job = download.clone().job(Destination::Folder(folder.clone()));
+    pub fn download(&mut self, request: Request, folder: PathBuf) {
+        let (title, job) = (request.title.clone(), request.job(folder.clone()));
         let work = Work::Download {
-            download: Box::new(download),
+            request: Box::new(request),
             folder,
         };
         self.submit(work, title, job);
@@ -110,8 +108,8 @@ impl Jobs {
         let Some(item) = self.items.get(self.cursor).filter(|item| item.can_retry()) else {
             return;
         };
-        if let Work::Download { download, folder } = &item.work {
-            let job = download.clone().job(Destination::Folder(folder.clone()));
+        if let Work::Download { request, folder } = &item.work {
+            let job = request.job(folder.clone());
             let (id, state) = self.start(item.work.id(), job);
             let item = &mut self.items[self.cursor];
             (item.id, item.state) = (id, state);

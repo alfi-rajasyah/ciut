@@ -4,7 +4,7 @@ use std::{io, path::PathBuf, sync::Arc};
 
 use ciut_core::{
     Config, ConfigError, Event, FileKind, Log, Preset, Queue, Theme, ToolCheck,
-    download::{Download, DownloadUrl, Found},
+    download::{DownloadUrl, Found},
 };
 use opentui::input::{KeyCode, KeyEvent};
 
@@ -12,7 +12,7 @@ use crate::{
     actions::{Action, Options},
     browser::{self, Browser, Entry, File},
     commands::Command,
-    download::{Dialog, LookUp, Step},
+    download::{Dialog, LookUp, Request, Step},
     jobs::Jobs,
     line_edit::{LineEdit, is_plain},
     paths,
@@ -279,10 +279,10 @@ impl Model {
         }
     }
 
-    fn start_downloads(&mut self, downloads: Vec<(String, Download)>) {
+    fn start_downloads(&mut self, requests: Vec<Request>) {
         let folder = self.download_folder();
-        for (title, download) in downloads {
-            self.jobs.download(title, download, folder.clone());
+        for request in requests {
+            self.jobs.download(request, folder.clone());
         }
         self.overlay = None;
         self.focus = Focus::Queue;

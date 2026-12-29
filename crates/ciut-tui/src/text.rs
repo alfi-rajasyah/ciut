@@ -111,6 +111,7 @@ pub struct DownloadText {
     pub automatic: &'static str,
     pub subtitle_placement: &'static str,
     pub thumbnail: &'static str,
+    pub compress: &'static str,
     pub none: &'static str,
     pub separate: &'static str,
     pub embedded: &'static str,
@@ -278,6 +279,7 @@ pub static ENGLISH: Text = Text {
         automatic: "automatic",
         subtitle_placement: "Save subtitles",
         thumbnail: "Thumbnail",
+        compress: "Then compress",
         none: "No",
         separate: "In a separate file",
         embedded: "Inside the file",
@@ -467,6 +469,7 @@ pub static INDONESIAN: Text = Text {
         automatic: "otomatis",
         subtitle_placement: "Simpan subtitle",
         thumbnail: "Thumbnail",
+        compress: "Lalu kompres",
         none: "Tidak",
         separate: "Di file terpisah",
         embedded: "Di dalam file",
@@ -514,6 +517,9 @@ fn error_in_indonesian(error: &Error) -> String {
             tool.name(),
             tool.install_hint()
         ),
+        Error::EncoderMissing(encoder) => {
+            format!("FFmpeg ini tidak bisa menulis {encoder}, pasang FFmpeg versi lengkap")
+        }
         Error::Unsupported => "jenis file ini tidak didukung".into(),
         Error::InvalidInput(detail) => format!("file rusak atau tidak valid: {detail}"),
         Error::NotAFile => "ini bukan file".into(),
