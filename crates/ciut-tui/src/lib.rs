@@ -446,6 +446,46 @@ mod tests {
     }
 
     #[test]
+    fn saves_runs_and_deletes_a_preset() {
+        let folder = folder();
+        let app = start(folder.path());
+        app.press("end");
+        app.press("/");
+        app.type_text("resize");
+        app.press("enter");
+        app.press("ctrl+s");
+        shows(&app, &["Type 50%"]);
+        app.type_text("50%");
+        app.press("ctrl+s");
+        app.type_text("Half");
+        shows(&app, &["Preset name", "Half", "Enter save"]);
+        app.press("enter");
+        shows(&app, &["Preset saved: Half"]);
+        // The same name again, and back to the files.
+        app.press("ctrl+s");
+        app.type_text("Half");
+        app.press("enter");
+        shows(&app, &["A preset with this name already exists."]);
+        app.press("escape");
+        app.press("escape");
+
+        app.press("tab");
+        app.press("end");
+        shows(&app, &["Half", "x delete preset"]);
+        app.press("enter");
+        // The photo is not real, so the job fails.
+        wait_for(&app, "1 failed");
+
+        app.press("escape");
+        app.press("tab");
+        app.press("end");
+        app.press("x");
+        shows(&app, &["Delete this preset?", "Half"]);
+        app.press("y");
+        assert!(!app.text().contains("Half"), "{}", app.text());
+    }
+
+    #[test]
     fn joins_pdfs_and_asks_for_a_password() {
         let folder = tempfile::tempdir().unwrap();
         // Four empty pages with the password "rahasia".
