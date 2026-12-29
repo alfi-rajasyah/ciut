@@ -73,6 +73,17 @@ sh scripts/prepare-zig-deps.sh
 rm -rf "$target"
 mkdir -p "$target"
 cp -R "lib/$output/." "$target/"
-cp -R "$source/LICENSE" THIRD_PARTY_LICENSES "$target/"
+
+# All licenses of the library in one file, for scripts/licenses.sh.
+miniaudio=src/vendor/miniaudio/miniaudio.h
+for file in "$source/LICENSE" THIRD_PARTY_LICENSES/* zig-deps/*/LICENSE* \
+  src/vendor/{lcms2,stb,wuffs}/LICENSE src/vendor/libwebp/{COPYING,PATENTS} "$miniaudio"; do
+  printf '\n%s\nOpenTUI: %s\n\n' "$(printf -- '-%.0s' {1..80})" "${file#"$source/"}"
+  if [ "$file" = "$miniaudio" ]; then
+    sed -n '/^ALTERNATIVE 2 - MIT/,/^\*\//p' "$file" | sed '$d'
+  else
+    cat "$file"
+  fi
+done > "$target/LICENSES"
 echo "$stamp" > "$target/.stamp"
 echo "Installed OpenTUI $stamp"

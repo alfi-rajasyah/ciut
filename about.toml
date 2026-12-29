@@ -1,0 +1,34 @@
+# Licenses that a dependency may have. CI rejects all others, such as the GPL,
+# through scripts/licenses.sh. Rule: only licenses without copyleft.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "NCSA",
+    "IJG",
+]
+# The platforms of .github/workflows/release.yml.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+# License files of bundled C and C++ code are deeper. scripts/licenses.sh adds them.
+max-depth = 1
+ignore-dev-dependencies = true
+private = { ignore = true }
+
+# The crate declares the LGPL for FFmpeg, which scripts/build-opentui.sh leaves
+# out. If an update changes that file, CI fails until someone checks it again.
+[opentui-sys.clarify]
+license = "MIT"
+[[opentui-sys.clarify.files]]
+path = "LICENSE"
+checksum = "d9c397a5dc5ac77a2a08fc967ea06a65317a4b5b8de48f6f732ffcb21737e3d2"
