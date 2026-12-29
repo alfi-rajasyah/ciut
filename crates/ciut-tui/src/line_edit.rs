@@ -25,6 +25,16 @@ impl LineEdit {
         self.text.split_at(self.cursor)
     }
 
+    /// The same line with a star for each character.
+    pub fn masked(&self) -> Self {
+        let (before, after) = self.parts();
+        let stars = |text: &str| "*".repeat(text.chars().count());
+        Self {
+            cursor: before.chars().count(),
+            text: stars(before) + &stars(after),
+        }
+    }
+
     /// Inserts text without its control characters.
     pub fn insert(&mut self, text: &str) {
         for c in text.chars().filter(|c| !c.is_control()) {
@@ -75,6 +85,7 @@ mod tests {
         press(&mut line, "backspace");
         press(&mut line, "x");
         assert_eq!(line.parts(), ("ax", "字"));
+        assert_eq!(line.masked().parts(), ("**", "*"));
         press(&mut line, "delete");
         press(&mut line, "right");
         assert_eq!(line.parts(), ("ax", ""));
