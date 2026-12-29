@@ -6,7 +6,16 @@ Ciut is a terminal app to compress and edit PDFs, images, video, and audio on
 Linux, macOS, and Windows. Files are processed on your own computer. *Ciut*
 means "to shrink" in Indonesian.
 
-> **Status:** early development. There are no features and no release yet.
+> **Status:** early development, with no release yet. Compressing JPG and PNG
+> files works from the command line.
+
+```sh
+ciut compress photo.jpg                       # saves photo-compressed.jpg
+ciut compress photos/*.jpg -p max --out small # light, balanced, or max
+ciut compress photo.jpg --json                # for scripts
+```
+
+Ciut never overwrites a file, unless you use `--in-place`.
 
 ## Planned for 1.0
 
@@ -18,8 +27,9 @@ means "to shrink" in Indonesian.
 
 ## Build from source
 
-You need [Rust](https://rustup.rs), plus `bash`, `curl`, and `unzip`. On
-Windows, use Git Bash, which is enough by itself, and the MSVC toolchain.
+You need [Rust](https://rustup.rs), a C compiler, `bash`, `curl`, and `unzip`.
+On Windows, use the MSVC toolchain and Git Bash, which includes the last three.
+With [NASM](https://nasm.us), JPG compression is faster on x86 computers.
 
 ```sh
 bash scripts/fetch-opentui.sh

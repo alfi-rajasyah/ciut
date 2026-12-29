@@ -11,6 +11,7 @@ repository = "https://github.com/alfi-rajasyah/ciut"
 publish = false
 
 [workspace.dependencies]
+ciut-core = { path = "crates/ciut-core" }
 ciut-tui = { path = "crates/ciut-tui" }
 clap = { version = "4.6", features = ["derive"] }
 # Exact pin: OpenTUI is pre-1.0, and the crate must match the native library

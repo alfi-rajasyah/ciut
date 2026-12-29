@@ -1,18 +1,294 @@
-use std::process::Command;
+use std::{
+    fs,
+    io::Cursor,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
 
-fn ciut() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_ciut"))
+use image::{DynamicImage, ImageDecoder, ImageFormat, RgbImage, codecs::jpeg::JpegDecoder};
+use serde_json::Value;
+use tempfile::TempDir;
+
+/// A folder for the files, the configuration, and the log of one test.
+struct Sandbox(TempDir);
+
+impl Sandbox {
+    fn new() -> Self {
+        Self(TempDir::new().unwrap())
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
+    }
+
+    fn write(&self, name: &str, content: &[u8]) -> PathBuf {
+        let path = self.path(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, content).unwrap();
+        path
+    }
+
+    fn ciut(&self, args: &[&str]) -> Output {
+        let home = self.path("home");
+        Command::new(env!("CARGO_BIN_EXE_ciut"))
+            .args(args)
+            .current_dir(self.0.path())
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("XDG_STATE_HOME", home.join("state"))
+            .env("APPDATA", home.join("config"))
+            .env("LOCALAPPDATA", home.join("state"))
+            .output()
+            .unwrap()
+    }
+
+    fn config_file(&self) -> &'static str {
+        if cfg!(target_os = "macos") {
+            "home/Library/Application Support/ciut/config.toml"
+        } else {
+            "home/config/ciut/config.toml"
+        }
+    }
+
+    fn log(&self) -> String {
+        let folder = if cfg!(target_os = "macos") {
+            "home/Library/Logs/ciut"
+        } else if cfg!(windows) {
+            "home/state/ciut/logs"
+        } else {
+            "home/state/ciut"
+        };
+        fs::read_to_string(self.path(folder).join("ciut.log")).unwrap()
+    }
+}
+
+/// A picture with some detail, so compression has something to remove.
+fn picture() -> DynamicImage {
+    RgbImage::from_fn(320, 200, |x, y| {
+        let noise = (x * 7919 + y * 104_729) % 23;
+        image::Rgb([
+            (x * 255 / 320 + noise) as u8,
+            (y * 255 / 200 + noise) as u8,
+            ((x + y) % 200 + noise) as u8,
+        ])
+    })
+    .into()
+}
+
+/// A JPG with an orientation and a color profile, like a photo from a phone.
+fn jpg() -> Vec<u8> {
+    let mut plain = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut plain, 98)
+        .encode_image(&picture())
+        .unwrap();
+    let mut data = plain[..2].to_vec();
+    for (kind, content) in [(0xe1, exif()), (0xe2, icc())] {
+        data.extend([0xff, kind]);
+        data.extend((content.len() as u16 + 2).to_be_bytes());
+        data.extend(content);
+    }
+    data.extend(&plain[2..]);
+    data
+}
+
+/// EXIF data with only an orientation: rotate by 90 degrees.
+fn exif() -> Vec<u8> {
+    let mut data = b"Exif\0\0MM\0*\0\0\0\x08\0\x01".to_vec();
+    data.extend(b"\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0");
+    data
+}
+
+fn icc() -> Vec<u8> {
+    [b"ICC_PROFILE\0\x01\x01".as_slice(), b"test profile"].concat()
+}
+
+fn png() -> Vec<u8> {
+    let mut data = Cursor::new(Vec::new());
+    picture().write_to(&mut data, ImageFormat::Png).unwrap();
+    data.into_inner()
+}
+
+fn code(output: &Output) -> i32 {
+    output.status.code().unwrap()
+}
+
+fn json(output: &Output) -> Value {
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn size(path: &Path) -> u64 {
+    fs::metadata(path).unwrap().len()
 }
 
 #[test]
 fn prints_version() {
-    let output = ciut().arg("--version").output().unwrap();
-    assert!(output.status.success());
+    let output = Sandbox::new().ciut(&["--version"]);
+    assert_eq!(code(&output), 0);
     assert!(String::from_utf8_lossy(&output.stdout).starts_with("ciut "));
 }
 
 #[test]
-fn rejects_unknown_arguments_with_code_2() {
-    let output = ciut().arg("--nope").output().unwrap();
-    assert_eq!(output.status.code(), Some(2));
+fn rejects_invalid_arguments_with_code_2() {
+    let sandbox = Sandbox::new();
+    for args in [
+        &["--nope"][..],
+        &["compress"],
+        &["compress", "a.jpg", "--preset", "tiny"],
+        &["compress", "a.jpg", "b.jpg", "-o", "c.jpg"],
+        &["compress", "a.jpg", "-o", "c.jpg", "--in-place"],
+    ] {
+        assert_eq!(code(&sandbox.ciut(args)), 2, "{args:?}");
+    }
+}
+
+#[test]
+fn compresses_a_jpg_and_keeps_orientation_and_profile() {
+    let sandbox = Sandbox::new();
+    let input = sandbox.write("photo.JPG", &jpg());
+    let output = sandbox.ciut(&["compress", "photo.JPG"]);
+    assert_eq!(code(&output), 0, "{output:?}");
+    assert_eq!(fs::read(&input).unwrap(), jpg());
+
+    let result = sandbox.path("photo-compressed.JPG");
+    assert!(size(&result) < size(&input));
+    let data = fs::read(&result).unwrap();
+    let mut decoder = JpegDecoder::new(Cursor::new(&data)).unwrap();
+    assert_eq!(decoder.dimensions(), (320, 200));
+    assert_eq!(
+        decoder.orientation().unwrap(),
+        image::metadata::Orientation::Rotate90
+    );
+    assert_eq!(decoder.icc_profile().unwrap().unwrap(), b"test profile");
+    let result = DynamicImage::from_decoder(decoder).unwrap().to_rgb8();
+    let picture = picture().to_rgb8();
+    let difference: u64 = result
+        .iter()
+        .zip(picture.iter())
+        .map(|(a, b)| u64::from(a.abs_diff(*b)))
+        .sum();
+    assert!(difference / (picture.len() as u64) < 12);
+}
+
+#[test]
+fn stronger_presets_make_smaller_jpgs() {
+    let sandbox = Sandbox::new();
+    let input = sandbox.write("photo.jpg", &jpg());
+    let sizes = ["light", "balanced", "max"].map(|preset| {
+        let name = format!("{preset}.jpg");
+        let output = sandbox.ciut(&["compress", "photo.jpg", "-p", preset, "-o", &name]);
+        assert_eq!(code(&output), 0, "{output:?}");
+        size(&sandbox.path(&name))
+    });
+    assert!(size(&input) > sizes[0] && sizes[0] > sizes[1] && sizes[1] > sizes[2]);
+}
+
+#[test]
+fn compresses_a_png_without_loss() {
+    let sandbox = Sandbox::new();
+    let input = sandbox.write("chart.png", &png());
+    let output = sandbox.ciut(&["compress", "chart.png", "--out", "small/new"]);
+    assert_eq!(code(&output), 0, "{output:?}");
+    let result = sandbox.path("small/new/chart-compressed.png");
+    assert!(size(&result) < size(&input));
+    let result = image::load_from_memory(&fs::read(result).unwrap()).unwrap();
+    assert_eq!(result.to_rgb8(), picture().to_rgb8());
+}
+
+#[test]
+fn replaces_the_original_only_with_in_place() {
+    let sandbox = Sandbox::new();
+    let input = sandbox.write("photo.jpg", &jpg());
+    let output = sandbox.ciut(&["compress", "photo.jpg", "./photo.jpg", "--in-place"]);
+    assert_eq!(code(&output), 0, "{output:?}");
+    assert!(size(&input) < jpg().len() as u64);
+    assert!(!sandbox.path("photo-compressed.jpg").exists());
+}
+
+#[test]
+fn reports_each_file_as_json() {
+    let sandbox = Sandbox::new();
+    sandbox.write("photo.jpg", &jpg());
+    sandbox.write("fake.jpg", b"not an image");
+    sandbox.write("half.jpg", &jpg()[..5000]);
+    sandbox.write("half.png", &png()[..5000]);
+    let output = sandbox.ciut(&[
+        "compress",
+        "photo.jpg",
+        "fake.jpg",
+        "half.jpg",
+        "half.png",
+        "gone.jpg",
+        "notes.txt",
+        "--json",
+    ]);
+    assert_eq!(code(&output), 1);
+    let files = json(&output)["files"].clone();
+    assert_eq!(files[0]["status"], "done");
+    let bytes = files[0]["outputs"][0]["bytes"].as_u64().unwrap();
+    assert_eq!(bytes, size(&sandbox.path("photo-compressed.jpg")));
+    let codes: Vec<_> = (1..6).map(|i| files[i]["error"]["code"].clone()).collect();
+    assert_eq!(
+        codes,
+        [
+            "unsupported",
+            "invalid_input",
+            "invalid_input",
+            "io",
+            "unsupported"
+        ]
+    );
+    // The home folder, the four inputs, and one result. No temporary files.
+    assert_eq!(fs::read_dir(sandbox.0.path()).unwrap().count(), 6);
+}
+
+#[test]
+fn fails_with_code_4_if_nothing_worked() {
+    let output = Sandbox::new().ciut(&["compress", "gone.jpg"]);
+    assert_eq!(code(&output), 4);
+}
+
+#[test]
+fn keeps_the_original_if_the_result_is_not_smaller() {
+    let sandbox = Sandbox::new();
+    sandbox.write("chart.png", &png());
+    sandbox.ciut(&["compress", "chart.png", "-o", "small.png"]);
+    let output = sandbox.ciut(&["compress", "small.png", "--json"]);
+    assert_eq!(code(&output), 0);
+    assert_eq!(json(&output)["files"][0]["status"], "not_smaller");
+    assert!(!sandbox.path("small-compressed.png").exists());
+}
+
+#[test]
+fn arguments_win_over_the_configuration() {
+    let sandbox = Sandbox::new();
+    sandbox.write("photo.jpg", &jpg());
+    let folder = sandbox.path("configured");
+    let config = format!("output_dir = '{}'\npreset = 'max'\n", folder.display());
+    sandbox.write(sandbox.config_file(), config.as_bytes());
+
+    assert_eq!(code(&sandbox.ciut(&["compress", "photo.jpg"])), 0);
+    let configured = folder.join("photo-compressed.jpg");
+    let args = ["compress", "photo.jpg", "-p", "light", "-o", "light.jpg"];
+    assert_eq!(code(&sandbox.ciut(&args)), 0);
+    assert!(size(&configured) < size(&sandbox.path("light.jpg")));
+}
+
+#[test]
+fn names_the_wrong_line_of_the_configuration() {
+    let sandbox = Sandbox::new();
+    sandbox.write(sandbox.config_file(), b"jobs = 2\npreset = 'tiny'\n");
+    let output = sandbox.ciut(&["compress", "photo.jpg"]);
+    assert_eq!(code(&output), 2);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("line 2"));
+}
+
+#[test]
+fn log_has_no_file_names() {
+    let sandbox = Sandbox::new();
+    sandbox.write("secret.jpg", &jpg());
+    sandbox.ciut(&["compress", "secret.jpg", "missing-secret.jpg"]);
+    let log = sandbox.log();
+    assert!(log.contains("job action=compress result=done input_bytes="));
+    assert!(log.contains("result=failed error=io"));
+    assert!(!log.contains("secret"), "{log}");
 }
