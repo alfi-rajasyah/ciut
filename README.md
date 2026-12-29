@@ -12,6 +12,7 @@ means "to shrink" in Indonesian.
 ```sh
 ciut compress photo.jpg                       # saves photo-compressed.jpg
 ciut compress photos/*.jpg -p max --out small # light, balanced, or max
+ciut compress photo.jpg --target 200KB        # or --lossless, for PNG and WebP
 ciut compress photo.jpg --json                # for scripts
 ciut trim talk.mp4 --from 1:30 --to 2:00      # saves talk-trimmed.mp4
 ciut gif talk.mp4 --to 5                      # saves talk.gif
