@@ -7,7 +7,9 @@ use ciut_core::{
     av::{
         AudioFormat, ConvertAudio, ConvertVideo, TimeRange, ToGif, Trim, VideoFormat, parse_time,
     },
-    compress, parse_size,
+    compress,
+    image::{Edit, Format, Rotate},
+    parse_size,
 };
 
 use crate::{browser::File, params::Param, text::Text};
@@ -26,6 +28,11 @@ pub enum Action {
     SaveAudio,
     Trim,
     ToGif,
+    Resize,
+    ConvertImage,
+    Rotate,
+    Crop,
+    RemoveMetadata,
 }
 
 pub struct Options {
@@ -46,12 +53,17 @@ pub enum Run {
     SaveAudio(ConvertAudio),
     Trim(Trim),
     ToGif(ToGif),
+    EditImage(Edit),
 }
 
 impl Run {
     /// Whether the result can take the place of the original.
     pub fn can_replace(&self) -> bool {
-        matches!(self, Self::Compress | Self::CompressWith(_))
+        match self {
+            Self::Compress | Self::CompressWith(_) => true,
+            Self::EditImage(edit) => edit.format.is_none(),
+            _ => false,
+        }
     }
 
     /// Only looks at the name of the file.
@@ -71,12 +83,13 @@ impl Run {
             Self::SaveAudio(task) => task.job(input, destination),
             Self::Trim(task) => task.job(input, destination),
             Self::ToGif(task) => task.job(input, destination),
+            Self::EditImage(task) => task.job(input, destination),
         }
     }
 }
 
 impl Action {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 12] = [
         Self::Compress,
         Self::CompressToSize,
         Self::CompressLossless,
@@ -84,6 +97,11 @@ impl Action {
         Self::SaveAudio,
         Self::Trim,
         Self::ToGif,
+        Self::Resize,
+        Self::ConvertImage,
+        Self::Rotate,
+        Self::Crop,
+        Self::RemoveMetadata,
     ];
 
     /// The actions that work on every one of these files.
@@ -103,6 +121,11 @@ impl Action {
             Self::SaveAudio => text.save_audio,
             Self::Trim => text.trim,
             Self::ToGif => text.to_gif,
+            Self::Resize => text.resize,
+            Self::ConvertImage => text.convert_image,
+            Self::Rotate => text.rotate,
+            Self::Crop => text.crop,
+            Self::RemoveMetadata => text.remove_metadata,
         }
     }
 
@@ -110,10 +133,14 @@ impl Action {
     pub fn id(self) -> &'static str {
         match self {
             Self::Compress | Self::CompressToSize | Self::CompressLossless => "compress",
-            Self::ConvertVideo => "convert",
+            Self::ConvertVideo | Self::ConvertImage => "convert",
             Self::SaveAudio => "audio",
             Self::Trim => "trim",
             Self::ToGif => "gif",
+            Self::Resize => "resize",
+            Self::Rotate => "rotate",
+            Self::Crop => "crop",
+            Self::RemoveMetadata => "remove-metadata",
         }
     }
 
@@ -143,6 +170,14 @@ impl Action {
                 matches!(file.kind, FileKind::Video | FileKind::Audio)
             }
             Self::ConvertVideo | Self::ToGif => file.kind == FileKind::Video,
+            Self::Resize
+            | Self::ConvertImage
+            | Self::Rotate
+            | Self::Crop
+            | Self::RemoveMetadata => {
+                let destination = Destination::BesideInput;
+                Edit::default().job(file.path.clone(), destination).is_ok()
+            }
         }
     }
 
@@ -151,7 +186,7 @@ impl Action {
         let start = || Param::text(text.start, text.start_example);
         let end = || Param::text(text.end, text.end_example);
         match self {
-            Self::Compress | Self::CompressLossless => Vec::new(),
+            Self::Compress | Self::CompressLossless | Self::RemoveMetadata => Vec::new(),
             Self::CompressToSize => vec![
                 Param::text(text.largest_size, "10 MB"),
                 Param::choice(text.if_too_large, text.if_too_large_choices),
@@ -169,6 +204,12 @@ impl Action {
                 Param::choice(text.width, GIF_WIDTH_NAMES),
                 Param::choice(text.frames, GIF_RATE_NAMES),
             ],
+            Self::Resize => vec![Param::text(text.new_size, text.new_size_example)],
+            Self::ConvertImage => {
+                vec![Param::choice(text.format, &["JPG", "PNG", "WebP", "AVIF"])]
+            }
+            Self::Rotate => vec![Param::choice(text.direction, text.directions)],
+            Self::Crop => vec![Param::text(text.keep, text.keep_example)],
         }
     }
 
@@ -203,9 +244,34 @@ impl Action {
                 width: GIF_WIDTHS[width.index()],
                 fps: GIF_RATES[fps.index()],
             }),
+            (Self::Resize, [size]) => Run::EditImage(Edit {
+                resize: Some(compact(size).parse().map_err(|_| text.invalid_new_size)?),
+                ..Edit::default()
+            }),
+            (Self::ConvertImage, [format]) => Run::EditImage(Edit {
+                format: Some(Format::ALL[format.index()]),
+                ..Edit::default()
+            }),
+            (Self::Rotate, [direction]) => Run::EditImage(Edit {
+                rotate: Some([Rotate::Right, Rotate::Left, Rotate::Half][direction.index()]),
+                ..Edit::default()
+            }),
+            (Self::Crop, [part]) => Run::EditImage(Edit {
+                crop: Some(compact(part).parse().map_err(|_| text.invalid_crop)?),
+                ..Edit::default()
+            }),
+            (Self::RemoveMetadata, _) => Run::EditImage(Edit {
+                strip_metadata: true,
+                ..Edit::default()
+            }),
             _ => Run::Compress,
         })
     }
+}
+
+/// Accepts `800 x 600` too.
+fn compact(param: &Param) -> String {
+    param.typed().replace(' ', "").to_lowercase()
 }
 
 /// An empty start or end means that of the file.
@@ -223,8 +289,14 @@ fn range(start: &Param, end: &Param, text: &Text) -> std::result::Result<TimeRan
 
 #[cfg(test)]
 mod tests {
+    use ciut_core::image::{Crop, Resize};
+
     use super::*;
-    use crate::text::{ENGLISH, INDONESIAN};
+    use crate::{
+        line_edit::LineEdit,
+        params::Value,
+        text::{ENGLISH, INDONESIAN},
+    };
 
     #[test]
     fn every_action_creates_jobs_for_the_files_it_supports() {
@@ -237,8 +309,12 @@ mod tests {
             for action in Action::ALL {
                 let mut params = action.params(text);
                 for param in &mut params {
-                    if let crate::params::Value::Text { line, .. } = &mut param.value {
-                        line.insert(if param.label == text.end { "2" } else { "1" });
+                    if let Value::Text { line, .. } = &mut param.value {
+                        line.insert(match param.label {
+                            label if label == text.end => "2",
+                            label if label == text.keep => "16:9",
+                            _ => "1",
+                        });
                     }
                 }
                 let run = action.run(&params, text).unwrap();
@@ -257,7 +333,32 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_new_size_of_an_image() {
+        let run = |action: Action, typed| {
+            let mut params = action.params(&ENGLISH);
+            let mut key = LineEdit::default();
+            key.insert(typed);
+            if let Value::Text { line, .. } = &mut params[0].value {
+                *line = key;
+            }
+            match action.run(&params, &ENGLISH) {
+                Ok(Run::EditImage(edit)) => Ok(edit),
+                Ok(_) => panic!("not an edit"),
+                Err(problem) => Err(problem),
+            }
+        };
+        let edit = run(Action::Resize, "800 X 600").unwrap();
+        assert_eq!(edit.resize, Some(Resize::Exact(800, 600)));
+        assert!(run(Action::Resize, "big").is_err());
+        let edit = run(Action::Crop, " 16:9 ").unwrap();
+        assert_eq!(edit.crop, Some(Crop::Ratio(16, 9)));
+        assert!(run(Action::Crop, "").is_err());
+    }
+
+    #[test]
     fn choices_match_their_values() {
+        let formats = [Format::Jpeg, Format::Png, Format::WebP, Format::Avif];
+        assert_eq!(Format::ALL, formats);
         let names = VideoFormat::ALL.map(VideoFormat::name);
         assert_eq!(names, ["mp4", "mkv", "webm", "mov"]);
         let names = AudioFormat::ALL.map(AudioFormat::name);
