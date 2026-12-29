@@ -1,14 +1,19 @@
 //! Draws the model.
 
-use std::{cell::Cell, thread};
+use std::{cell::Cell, thread, time::Duration};
 
-use ciut_core::{Outcome, Preset, Tool, ToolCheck, ToolState, format_size};
+use ciut_core::{
+    Error, Outcome, Preset, Tool, ToolCheck, ToolState,
+    download::{AudioFormat, Container, Format, Placement},
+    format_size,
+};
 use opentui::prelude::*;
 
 use crate::{
     actions::Action,
     browser::{self, Entry, File},
     commands::Command,
+    download::{Dialog, Field, Form, Picker},
     jobs::{Item, State, saved_percent},
     layout::{Area, Layout, scroll},
     line_edit::LineEdit,
@@ -408,14 +413,23 @@ impl Screen {
         let text = self.model.text;
         match &item.state {
             State::Waiting => (text.waiting.into(), self.styles.muted),
-            State::Running(percent) => {
+            State::Running { percent, speed } => {
                 const WIDTH: usize = 20;
                 let filled = usize::from(*percent) * WIDTH / 100;
                 let (done, left) = ("#".repeat(filled), ".".repeat(WIDTH - filled));
-                (format!("[{done}{left}] {percent:>3}%"), self.styles.base)
+                let speed = speed.map(|speed| format!("  {}/s", format_size(speed)));
+                let speed = speed.unwrap_or_default();
+                (
+                    format!("[{done}{left}] {percent:>3}%{speed}"),
+                    self.styles.base,
+                )
             }
             State::Finished(Outcome::Done(report)) => {
-                let sizes = self.sizes(report.input_bytes, report.output_bytes());
+                // A download has no original to compare with.
+                let sizes = match report.input_bytes {
+                    0 => format_size(report.output_bytes()),
+                    input => self.sizes(input, report.output_bytes()),
+                };
                 (format!("{}  {sizes}", text.done), self.styles.good)
             }
             State::Finished(Outcome::NotSmaller { .. }) => {
@@ -507,6 +521,9 @@ impl Screen {
             Focus::Files => model.text.keys_file,
             Focus::Actions => model.text.keys_actions,
             Focus::Options => model.text.keys_options,
+            Focus::Queue if model.jobs.current().is_some_and(Item::can_retry) => {
+                model.text.keys_retry
+            }
             Focus::Queue => model.text.keys_queue,
         };
         self.keys(painter, area.x + 1, area.y, keys);
@@ -649,6 +666,209 @@ impl Screen {
         }
     }
 
+    fn download(&self, painter: &mut Painter<'_>, layout: &Layout, dialog: &Dialog) {
+        match dialog {
+            Dialog::Address { line, problem } => {
+                self.address(painter, layout, line, problem.as_ref());
+            }
+            Dialog::LookingUp { line, .. } => {
+                let text = &self.model.text.download;
+                let area = self.dialog(painter, layout, text.title, layout.width - 8, 7);
+                let address = keep_start(painter, line.text(), area.width);
+                painter.text(area.x, area.y, &address, self.styles.base);
+                painter.text(area.x, area.y + 2, text.looking_up, self.styles.muted);
+                self.keys(painter, area.x, area.y + 4, text.keys_looking_up);
+            }
+            Dialog::Pick(picker) => self.pick(painter, layout, picker),
+            Dialog::Choose(form) => self.form(painter, layout, form),
+        }
+    }
+
+    fn address(
+        &self,
+        painter: &mut Painter<'_>,
+        layout: &Layout,
+        line: &LineEdit,
+        problem: Option<&Error>,
+    ) {
+        let text = self.model.text;
+        let width = layout.width - 8;
+        let (message, style) = match problem {
+            Some(error) => ((text.error)(error), self.styles.bad),
+            None if !self.model.reminder_seen => {
+                (text.download.reminder.to_owned(), self.styles.strong)
+            }
+            None => (String::new(), self.styles.base),
+        };
+        let mut lines: Vec<String> = message
+            .lines()
+            .flat_map(|part| wrap(painter, &clean(part), width - 4))
+            .collect();
+        lines.truncate(layout.height as usize - 10);
+        let below = if lines.is_empty() {
+            0
+        } else {
+            lines.len() as i32 + 1
+        };
+        let area = self.dialog(
+            painter,
+            layout,
+            text.download.title,
+            width,
+            below as u32 + 7,
+        );
+        painter.text(area.x, area.y, text.download.hint, self.styles.muted);
+        self.line_edit(painter, area.x, area.y + 2, area.width, line);
+        for (y, line) in (area.y + 4..).zip(&lines) {
+            painter.text(area.x, y, line, style);
+        }
+        let y = area.y + area.height as i32 - 1;
+        self.keys(painter, area.x, y, text.download.keys_address);
+    }
+
+    fn pick(&self, painter: &mut Painter<'_>, layout: &Layout, picker: &Picker) {
+        let text = &self.model.text.download;
+        let (width, len) = (layout.width - 8, picker.entries.len());
+        let title = keep_start(painter, &clean(&picker.title), width - 6);
+        let height = (len as u32).saturating_add(6).min(layout.height - 4);
+        let area = self.dialog(painter, layout, &title, width, height);
+        let rows = area.height as usize - 4;
+        let count = format!("{}/{len} {}", picker.count(), self.model.text.selected);
+        painter.text(area.x, area.y, &count, self.styles.muted);
+        let top = scroll(0, picker.cursor, rows, len);
+        let entries = picker.entries.iter().zip(&picker.chosen).enumerate();
+        for (index, (entry, chosen)) in entries.skip(top).take(rows) {
+            let y = area.y + 2 + (index - top) as i32;
+            let mut style = self.styles.base;
+            if index == picker.cursor {
+                style = self.styles.cursor;
+                painter.text(area.x, y, &" ".repeat(area.width as usize), style);
+            }
+            let duration = entry.duration.map(duration).unwrap_or_default();
+            let end = painter.text_width(&duration);
+            let mark = if *chosen { 'x' } else { ' ' };
+            let title = format!("[{mark}] {}", clean(&entry.title));
+            let title = keep_start(painter, &title, area.width - end - 3);
+            painter.text(area.x + 1, y, &title, style);
+            let x = area.x + (area.width - end) as i32 - 1;
+            painter.text(x, y, &duration, style);
+        }
+        let y = area.y + area.height as i32 - 1;
+        self.keys(painter, area.x, y, text.keys_pick);
+    }
+
+    fn form(&self, painter: &mut Painter<'_>, layout: &Layout, form: &Form) {
+        const LABELS: i32 = 22;
+        let text = &self.model.text.download;
+        let fields = form.fields();
+        let height = fields.len() as u32 + 8;
+        let area = self.dialog(painter, layout, text.title, 68, height);
+
+        let length = form.duration.map(duration).unwrap_or_default();
+        let end = painter.text_width(&length);
+        let title = match form.title() {
+            Ok(title) => clean(title),
+            Err(count) => format!("{count} {}", text.videos),
+        };
+        let title = keep_start(painter, &title, area.width - end - 2);
+        painter.text(area.x, area.y, &title, self.styles.strong);
+        let x = area.x + (area.width - end) as i32;
+        painter.text(x, area.y, &length, self.styles.muted);
+
+        for (index, field) in fields.iter().enumerate() {
+            let y = area.y + 2 + index as i32;
+            let (label, value) = self.field(form, *field);
+            let (mut style, mut label_style) = (self.styles.base, self.styles.muted);
+            if index == form.cursor {
+                (style, label_style) = (self.styles.cursor, self.styles.cursor);
+                painter.text(area.x, y, &" ".repeat(area.width as usize), style);
+            }
+            painter.text(area.x + 1, y, label, label_style);
+            painter.text(area.x + LABELS, y, &format!("< {value} >"), style);
+        }
+
+        let y = area.y + area.height as i32 - 3;
+        let label = self.model.text.saves_to;
+        let room = area.width - painter.text_width(label) - 1;
+        let folder = self.model.download_folder();
+        let folder = keep_end(painter, &clean(&folder.to_string_lossy()), room);
+        painter.text(area.x, y, &format!("{label} {folder}"), self.styles.muted);
+        self.keys(painter, area.x, y + 2, text.keys_form);
+    }
+
+    /// The label and the current choice.
+    fn field(&self, form: &Form, field: Field) -> (&'static str, String) {
+        let text = &self.model.text.download;
+        let size = || match form.bytes() {
+            Some(bytes) => format!(", {} {}", text.about, format_size(bytes)),
+            None => String::new(),
+        };
+        match field {
+            Field::Kind if form.is_audio => (text.kind, text.audio_only.into()),
+            Field::Kind => (text.kind, text.video.into()),
+            Field::Format => {
+                let name = match form.format() {
+                    Format::Video { container, .. } => match container {
+                        Container::Mp4 => "MP4",
+                        Container::Webm => "WebM",
+                        Container::Mkv => "MKV",
+                    }
+                    .to_owned(),
+                    Format::Audio(format) => {
+                        let name = match format {
+                            AudioFormat::Mp3 => "MP3",
+                            AudioFormat::Aac => "AAC (M4A)",
+                            AudioFormat::Opus => "Opus",
+                        };
+                        format!("{name}{}", size())
+                    }
+                };
+                (text.format, name)
+            }
+            Field::Quality => {
+                let value = match form.resolution {
+                    None => text.best.to_owned(),
+                    Some(pixels) if form.is_limit() => format!("{} {pixels}p", text.up_to),
+                    Some(pixels) => format!("{pixels}p{}", size()),
+                };
+                (text.quality, value)
+            }
+            Field::Subtitles => {
+                let value = match &form.language {
+                    None => text.none.to_owned(),
+                    Some(subtitle) if subtitle.automatic => {
+                        format!("{} ({})", subtitle.language, text.automatic)
+                    }
+                    Some(subtitle) => subtitle.language.clone(),
+                };
+                (text.subtitles, value)
+            }
+            Field::SubtitlePlacement => (
+                text.subtitle_placement,
+                self.placement(form.subtitle_placement).into(),
+            ),
+            Field::Thumbnail => {
+                let value = form
+                    .thumbnail
+                    .map_or(text.none, |place| self.placement(place));
+                (text.thumbnail, value.into())
+            }
+            Field::Compress => {
+                let preset = form
+                    .compress
+                    .map(|preset| self.model.text.presets[preset as usize]);
+                (text.compress, preset.unwrap_or(text.none).into())
+            }
+        }
+    }
+
+    fn placement(&self, placement: Placement) -> &'static str {
+        match placement {
+            Placement::Separate => self.model.text.download.separate,
+            Placement::Embedded => self.model.text.download.embedded,
+        }
+    }
+
     fn line_edit(&self, painter: &mut Painter<'_>, x: i32, y: i32, width: u32, line: &LineEdit) {
         let (before, after) = line.parts();
         let before = keep_end(painter, before, width - 1);
@@ -704,6 +924,7 @@ impl Component for Screen {
             Some(Overlay::OpenPath(line)) => self.open_path(painter, &layout, line),
             Some(Overlay::Find(find)) => self.find(painter, &layout, find),
             Some(Overlay::Doctor(checks)) => self.doctor(painter, &layout, checks.as_deref()),
+            Some(Overlay::Download(dialog)) => self.download(painter, &layout, dialog),
             None => {}
         }
     }
@@ -762,6 +983,17 @@ impl Component for Screen {
             _ => return false,
         }
         true
+    }
+}
+
+/// Such as `4:05` or `1:02:03`.
+fn duration(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
     }
 }
 

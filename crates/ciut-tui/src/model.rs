@@ -2,13 +2,17 @@
 
 use std::{io, path::PathBuf, sync::Arc};
 
-use ciut_core::{Config, ConfigError, Event, FileKind, Log, Preset, Queue, Theme, ToolCheck};
+use ciut_core::{
+    Config, ConfigError, Event, FileKind, Log, Preset, Queue, Theme, ToolCheck,
+    download::{DownloadUrl, Found},
+};
 use opentui::input::{KeyCode, KeyEvent};
 
 use crate::{
     actions::{Action, Options},
     browser::{self, Browser, Entry, File},
     commands::Command,
+    download::{Dialog, LookUp, Request, Step},
     jobs::Jobs,
     line_edit::{LineEdit, is_plain},
     paths,
@@ -46,6 +50,7 @@ pub enum Overlay {
     Find(Find),
     /// `None` while the check runs.
     Doctor(Option<Vec<ToolCheck>>),
+    Download(Dialog),
 }
 
 #[derive(Default)]
@@ -63,12 +68,18 @@ pub struct Setup {
     pub queue: Queue,
     pub log: Arc<Log>,
     pub save_settings: SaveSettings,
+    pub look_up: LookUp,
 }
 
 pub struct Model {
     pub text: &'static Text,
     pub theme: Theme,
     save_settings: SaveSettings,
+    look_up: LookUp,
+    /// Number of lookups so far, so that an old answer does not count as a new one.
+    lookups: u64,
+    /// Whether the user has seen that not every download is allowed.
+    pub reminder_seen: bool,
     pub browser: Browser,
     /// In the order the user selected them.
     pub selection: Vec<File>,
@@ -95,6 +106,9 @@ impl Model {
             text: Text::of(config.language),
             theme: config.theme,
             save_settings: setup.save_settings,
+            look_up: setup.look_up,
+            lookups: 0,
+            reminder_seen: config.download_reminder_seen,
             browser: Browser::new(setup.folder)?,
             selection: Vec::new(),
             shows_selection: false,
@@ -143,6 +157,18 @@ impl Model {
         if let Some(Overlay::Doctor(result)) = &mut self.overlay {
             *result = Some(checks);
         }
+    }
+
+    pub fn looked_up(&mut self, number: u64, result: ciut_core::Result<Found>) {
+        if let Some(Overlay::Download(dialog)) = &mut self.overlay {
+            dialog.found(number, result);
+        }
+    }
+
+    /// Where downloads go.
+    pub fn download_folder(&self) -> PathBuf {
+        let folder = self.options.output_dir.as_deref();
+        folder.unwrap_or(self.browser.folder()).to_owned()
     }
 
     pub fn list_cursor(&self) -> usize {
@@ -205,6 +231,12 @@ impl Model {
                     }
                 }
             }
+            Some(Overlay::Download(dialog)) => match dialog.key(key) {
+                Step::Stay => {}
+                Step::Close => self.overlay = None,
+                Step::LookUp(url) => self.start_lookup(url),
+                Step::Submit(downloads) => self.start_downloads(downloads),
+            },
             None => self.main_key(key),
         }
     }
@@ -214,13 +246,46 @@ impl Model {
         match &mut self.overlay {
             Some(Overlay::OpenPath(line)) => line.insert(text),
             Some(Overlay::Find(find)) => find.query.insert(text),
+            Some(Overlay::Download(dialog)) => dialog.paste(text),
             // Dropped text must not answer a question.
             Some(Overlay::Confirm(_)) => {}
             _ => {
                 self.overlay = None;
-                self.open_paths(text);
+                match DownloadUrl::parse(text) {
+                    Ok(url) => self.open_download(url),
+                    Err(_) => self.open_paths(text),
+                }
             }
         }
+    }
+
+    /// Asks the site at once, unless the user must read the reminder first.
+    fn open_download(&mut self, url: DownloadUrl) {
+        self.overlay = Some(Overlay::Download(Dialog::new(url.as_str())));
+        if self.reminder_seen {
+            self.start_lookup(url);
+        }
+    }
+
+    fn start_lookup(&mut self, url: DownloadUrl) {
+        if !self.reminder_seen {
+            self.reminder_seen = true;
+            self.save(|config| config.download_reminder_seen = true);
+        }
+        self.lookups += 1;
+        let lookup = (self.look_up)(url, self.lookups);
+        if let Some(Overlay::Download(dialog)) = &mut self.overlay {
+            dialog.wait(lookup);
+        }
+    }
+
+    fn start_downloads(&mut self, requests: Vec<Request>) {
+        let folder = self.download_folder();
+        for request in requests {
+            self.jobs.download(request, folder.clone());
+        }
+        self.overlay = None;
+        self.focus = Focus::Queue;
     }
 
     fn main_key(&mut self, key: &KeyEvent) {
@@ -237,6 +302,7 @@ impl Model {
             KeyCode::Home => self.move_cursor(isize::MIN),
             KeyCode::End => self.move_cursor(isize::MAX),
             KeyCode::Char('o') => self.overlay = Some(Overlay::OpenPath(LineEdit::default())),
+            KeyCode::Char('d') => self.command(Command::Download),
             KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
             KeyCode::Char('/') => self.overlay = Some(Overlay::Find(Find::default())),
             KeyCode::Char('q') => self.request_quit(),
@@ -252,6 +318,7 @@ impl Model {
                     _ => {}
                 },
                 Focus::Queue => match key.code {
+                    KeyCode::Char('r') => self.jobs.retry_current(),
                     KeyCode::Char('x') | KeyCode::Delete => self.jobs.cancel_current(),
                     KeyCode::Enter if self.jobs.current().is_some() => {
                         self.overlay = Some(Overlay::Details);
@@ -373,6 +440,7 @@ impl Model {
                 self.options.preset = preset;
                 self.option_cursor = preset as usize;
             }
+            Command::Download => self.overlay = Some(Overlay::Download(Dialog::new(""))),
             Command::SelectAll => {
                 self.shows_selection = false;
                 self.toggle_all();
@@ -476,7 +544,7 @@ impl Model {
         let files = self.targets();
         for file in &files {
             self.jobs
-                .submit(action, file.name(), action.job(file, &self.options));
+                .run(action, file.name(), action.job(file, &self.options));
         }
         self.selection.clear();
         self.shows_selection = false;

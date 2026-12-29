@@ -3,6 +3,7 @@
 mod actions;
 mod browser;
 mod commands;
+mod download;
 mod jobs;
 mod layout;
 mod line_edit;
@@ -11,12 +12,23 @@ mod paths;
 mod text;
 mod view;
 
-use std::{cell::Cell, env, error::Error, sync::Arc};
+use std::{
+    cell::Cell,
+    env,
+    error::Error,
+    io::{self, Write},
+    sync::Arc,
+    thread,
+};
 
-use ciut_core::{Config, Event, Log, Queue, Theme};
+use ciut_core::{
+    CancelToken, Config, Event, Log, Queue, Theme,
+    download::{DownloadUrl, Found, inspect},
+};
 use opentui::prelude::{App, AppOptions, Container, Custom, Widget};
 
 use crate::{
+    download::{LookUp, Lookup},
     model::{Model, Setup},
     view::{Screen, ToolsChecked, app_theme},
 };
@@ -39,13 +51,15 @@ pub fn run(mut config: Config, log: Arc<Log>) -> Result<(), Box<dyn Error>> {
         queue,
         log,
         save_settings: |change| Config::update(|config| change(config)),
+        look_up: look_up(&app, inspect),
     };
     let screen = build(&app, setup)?;
     app.run()?;
     // Closing the queue waits for jobs that cannot stop at once. The terminal is normal again, so
     // tell the user why Ciut is not gone yet.
     if screen.with(|screen| screen.model.jobs.active()) > 0 {
-        eprintln!("ciut: cancelling the running jobs");
+        // Not `eprintln`, which panics if the user closed the terminal.
+        let _ = writeln!(io::stderr(), "ciut: cancelling the running jobs");
     }
     Ok(())
 }
@@ -59,6 +73,33 @@ fn queue(app: &App, config: &Config) -> Queue {
     Queue::new(config.workers(), move |event| {
         // The send fails once the app has quit.
         let _ = proxy.send(Message(Cell::new(Some(event))));
+    })
+}
+
+/// The answer of a site, with the number of the question.
+struct LookedUp(u64, Cell<Option<ciut_core::Result<Found>>>);
+
+/// Asks a site on another thread and sends the answer to the screen.
+fn look_up(
+    app: &App,
+    inspect: fn(&DownloadUrl, &CancelToken) -> ciut_core::Result<Found>,
+) -> LookUp {
+    let proxy = app.proxy();
+    Box::new(move |url, number| {
+        let (proxy, cancel) = (proxy.clone(), CancelToken::default());
+        let thread = thread::spawn({
+            let cancel = cancel.clone();
+            move || {
+                let result = inspect(&url, &cancel);
+                // The send fails once the app has quit.
+                let _ = proxy.send(LookedUp(number, Cell::new(Some(result))));
+            }
+        });
+        Lookup {
+            number,
+            cancel,
+            thread: Some(thread),
+        }
     })
 }
 
@@ -82,6 +123,14 @@ fn build(app: &App, setup: Setup) -> std::io::Result<Custom<Screen>> {
             screen.update(|screen| screen.model.tools_checked(checks.clone()));
         }
     });
+    app.on_message::<LookedUp>({
+        let screen = screen.clone();
+        move |_, LookedUp(number, result)| {
+            if let Some(result) = result.take() {
+                screen.update(|screen| screen.model.looked_up(*number, result));
+            }
+        }
+    });
     Ok(screen)
 }
 
@@ -89,6 +138,9 @@ fn build(app: &App, setup: Setup) -> std::io::Result<Custom<Screen>> {
 mod tests {
     use std::{fs, path::Path, time::Duration};
 
+    use ciut_core::download::{
+        self, DownloadError, Entry, Playlist, Quality, Source, Subtitle, Video,
+    };
     use opentui::testing::TestApp;
 
     use super::*;
@@ -111,9 +163,125 @@ mod tests {
             queue: queue(&app, &Config::default()),
             log: Arc::new(Log::disabled()),
             save_settings: |_| Ok(Config::default()),
+            look_up: look_up(&app, fake_inspect),
         };
         build(&app, setup).unwrap();
         app
+    }
+
+    /// A site whose addresses end with what they have.
+    fn fake_inspect(url: &DownloadUrl, cancel: &CancelToken) -> ciut_core::Result<Found> {
+        let source = Source::from(url.clone());
+        let duration = Some(Duration::from_secs(245));
+        match url.as_str().rsplit('/').next().unwrap() {
+            "video" => Ok(Found::Video(Video {
+                source,
+                title: "A walk".into(),
+                duration,
+                qualities: [1080, 720]
+                    .map(|resolution| Quality {
+                        container: download::Container::Mp4,
+                        resolution,
+                        bytes: Some(50_000_000),
+                    })
+                    .into(),
+                audio_bytes: None,
+                subtitles: vec![Subtitle {
+                    language: "id".into(),
+                    automatic: true,
+                }],
+                has_thumbnail: true,
+            })),
+            "list" => Ok(Found::Playlist(Playlist {
+                title: "My clips".into(),
+                entries: ["First", "Second", "Third"]
+                    .map(|title| Entry {
+                        source: source.clone(),
+                        title: title.into(),
+                        duration,
+                    })
+                    .into(),
+            })),
+            "slow" => {
+                while !cancel.is_cancelled() {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(DownloadError::Network.into())
+            }
+            _ => Err(DownloadError::NoVideo.into()),
+        }
+    }
+
+    #[test]
+    fn chooses_how_to_download_a_video() {
+        let folder = folder();
+        let app = start(folder.path());
+        app.paste("https://example.invalid/video\n");
+        shows(&app, &["Download only content that you are allowed"]);
+        app.press("enter");
+        wait_for(&app, "A walk");
+        shows(&app, &["4:05", "< 1080p, about 50.0 MB >", "Saves to /"]);
+        app.press("down");
+        app.press("down");
+        app.press("right");
+        app.press("down");
+        app.press("right");
+        app.press("down");
+        app.press("right");
+        shows(
+            &app,
+            &["< 720p", "< id (automatic) >", "< Inside the file >"],
+        );
+
+        // The address does not exist, and this computer may have no yt-dlp.
+        app.press("enter");
+        wait_for(&app, "1/1 finished, 1 failed");
+        shows(&app, &["A walk", "r try again"]);
+        app.press("r");
+        wait_for(&app, "1/1 finished, 1 failed");
+    }
+
+    #[test]
+    fn chooses_videos_of_a_playlist() {
+        let folder = folder();
+        let app = start(folder.path());
+        app.press("d");
+        app.type_text("example");
+        app.press("enter");
+        shows(&app, &["http://"]);
+        app.press("ctrl+u");
+        app.type_text("https://example.invalid/list");
+        app.press("enter");
+        wait_for(&app, "My clips");
+        shows(&app, &["3/3 selected", "[x] Third"]);
+        app.press("space");
+        app.press("enter");
+        shows(&app, &["2 videos", "< Best >"]);
+        app.press("escape");
+        shows(&app, &["2/3 selected", "[ ] First"]);
+        app.press("enter");
+        app.press("enter");
+        wait_for(&app, "2/2 finished, 2 failed");
+    }
+
+    #[test]
+    fn stops_asking_a_site() {
+        let folder = folder();
+        let app = start(folder.path());
+        app.paste("https://example.invalid/slow");
+        app.press("enter");
+        shows(&app, &["Asking the site..."]);
+        app.press("escape");
+        shows(&app, &["Enter continue", "https://example.invalid/slow"]);
+        app.press("ctrl+u");
+        // The user has seen the reminder, so a paste asks at once.
+        app.press("escape");
+        app.paste("https://example.invalid/none");
+        wait_for(&app, "no video");
+        app.press("ctrl+u");
+        app.type_text("https://example.invalid/slow");
+        app.press("enter");
+        drop(app);
     }
 
     #[track_caller]
