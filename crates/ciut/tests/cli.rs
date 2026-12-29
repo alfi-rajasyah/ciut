@@ -221,7 +221,7 @@ fn compresses_to_a_target_size() {
     assert_eq!(code(&output), 0, "{output:?}");
     assert!(size(&sandbox.path("photo-compressed.jpg")) <= 9000);
 
-    let impossible = ["compress", "photo.jpg", "-t", "10B", "-o", "tiny.jpg"];
+    let impossible = ["compress", "photo.jpg", "--target", "10B", "-o", "tiny.jpg"];
     let output = sandbox.ciut(&impossible);
     assert_eq!(code(&output), 4);
     assert!(!sandbox.path("tiny.jpg").exists());
@@ -229,6 +229,51 @@ fn compresses_to_a_target_size() {
     assert_eq!(code(&output), 0);
     assert!(sandbox.path("tiny.jpg").exists());
     assert!(String::from_utf8_lossy(&output.stderr).contains("warning"));
+}
+
+#[test]
+fn edits_images() {
+    let sandbox = Sandbox::new();
+    sandbox.write("photo.jpg", &jpg());
+    // The picture has 320x200 pixels, and a viewer turns it to 200x320.
+    for (args, name, size) in [
+        (
+            &["resize", "--to", "50%"][..],
+            "photo-resized.jpg",
+            (100, 160),
+        ),
+        (&["crop", "--to", "1:1"], "photo-cropped.jpg", (200, 200)),
+        (&["rotate", "--by", "-90"], "photo-rotated.jpg", (320, 200)),
+        (&["convert", "--to", "webp"], "photo.webp", (200, 320)),
+        (
+            &["resize", "--to", "x32", "-f", "png", "--strip"],
+            "photo-edited.png",
+            (20, 32),
+        ),
+        (&["strip"], "photo-no-metadata.jpg", (320, 200)),
+    ] {
+        let output = sandbox.ciut(&[args, &["photo.jpg"]].concat());
+        assert_eq!(code(&output), 0, "{output:?}");
+        let result = image::open(sandbox.path(name)).unwrap();
+        assert_eq!((result.width(), result.height()), size, "{name}");
+    }
+    assert_eq!(fs::read(sandbox.path("photo.jpg")).unwrap(), jpg());
+}
+
+#[test]
+fn image_commands_check_their_options_first() {
+    let sandbox = Sandbox::new();
+    for args in [
+        &["resize", "a.jpg"][..],
+        &["resize", "a.jpg", "--to", "0"],
+        &["crop", "a.jpg", "--to", "16"],
+        &["rotate", "a.jpg", "--by", "45"],
+        &["resize", "a.jpg", "--to", "50%", "--format", "gif"],
+        &["resize", "a.jpg", "--to", "50%", "-f", "png", "--in-place"],
+    ] {
+        assert_eq!(code(&sandbox.ciut(args)), 2, "{args:?}");
+    }
+    assert_eq!(code(&sandbox.ciut(&["strip", "a.pdf"])), 4);
 }
 
 #[test]
