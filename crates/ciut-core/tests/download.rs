@@ -5,16 +5,20 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     net::{TcpListener, TcpStream},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     process::Command,
-    sync::LazyLock,
+    sync::{LazyLock, mpsc::channel},
     thread,
     time::Duration,
 };
 
 use ciut_core::{
-    CancelToken, Error,
-    download::{Container, DownloadError, DownloadUrl, Found, inspect},
+    CancelToken, Destination, Error, EventKind, Outcome, Queue,
+    download::{
+        AudioFormat, Container, Download, DownloadError, DownloadUrl, Format, Found, Source,
+        inspect,
+    },
 };
 
 /// `http://127.0.0.1:{port}`. Under `/slow`, the same files arrive with 400 KB per second.
@@ -188,4 +192,141 @@ fn explains_why_there_is_no_video() {
         inspect(&closed, &CancelToken::default()),
         Err(Error::Download(DownloadError::Network))
     ));
+}
+
+fn video(container: Container, resolution: u32) -> Format {
+    Format::Video {
+        container,
+        max_resolution: Some(resolution),
+    }
+}
+
+/// Runs a download, and cancels it at `stop_at` percent.
+fn download(download: Download, folder: &Path, stop_at: u8) -> (Outcome, Vec<EventKind>) {
+    let (sender, receiver) = channel();
+    let queue = Queue::new(NonZeroUsize::MIN, move |event| {
+        let _ = sender.send(event);
+    });
+    queue.submit(download.job(Destination::Folder(folder.into())).unwrap());
+    let mut events = Vec::new();
+    for event in receiver {
+        match event.kind {
+            EventKind::Finished(outcome) => return (outcome, events),
+            EventKind::Progress(percent) if percent >= stop_at => queue.cancel_all(),
+            _ => {}
+        }
+        events.push(event.kind);
+    }
+    unreachable!()
+}
+
+fn save(path: &str, format: Format, folder: &Path) -> Outcome {
+    let source = url(path).into();
+    download(Download { source, format }, folder, 101).0
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Codec types and heights, such as `video,360 audio`.
+fn streams(path: &Path) -> String {
+    let output = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "stream=codec_name,height"])
+        .args(["-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+#[ignore = "needs yt-dlp and FFmpeg"]
+fn saves_the_chosen_format() {
+    let folder = tempfile::tempdir().unwrap();
+    let cases = [
+        (video(Container::Mp4, 400), "h264,360 aac"),
+        (video(Container::Mkv, 1080), "h264,720 aac"),
+        (Format::Audio(AudioFormat::Mp3), "mp3"),
+        (Format::Audio(AudioFormat::Aac), "aac"),
+        (Format::Audio(AudioFormat::Opus), "opus"),
+    ];
+    for (format, expected) in cases {
+        let outcome = save("/video.html", format, folder.path());
+        let Outcome::Done(report) = outcome else {
+            panic!("{format:?}: {outcome:?}");
+        };
+        let path = &report.outputs[0].path;
+        assert_eq!(streams(path), expected, "{format:?}");
+        assert_eq!(path.extension().unwrap(), format.extension());
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("Lagu é_tes_ 100% _ok_"), "{name}");
+    }
+    assert_eq!(names(folder.path()).len(), cases.len());
+
+    let outcome = save("/video.html", video(Container::Webm, 720), folder.path());
+    assert!(matches!(
+        outcome,
+        Outcome::Failed(Error::Download(DownloadError::FormatUnavailable))
+    ));
+    assert_eq!(names(folder.path()).len(), cases.len());
+}
+
+#[test]
+#[ignore = "needs yt-dlp and FFmpeg"]
+fn saves_a_video_from_a_playlist() {
+    let folder = tempfile::tempdir().unwrap();
+    let outcome = save("/list.html", Format::default(), folder.path());
+    assert!(matches!(
+        outcome,
+        Outcome::Failed(Error::Download(DownloadError::Playlist))
+    ));
+
+    let Found::Playlist(playlist) = look("/list.html").unwrap() else {
+        panic!("not a playlist");
+    };
+    let source: Source = playlist.entries[1].source.clone();
+    let format = video(Container::Mp4, 360);
+    let (outcome, _) = download(Download { source, format }, folder.path(), 101);
+    let Outcome::Done(report) = outcome else {
+        panic!("{outcome:?}");
+    };
+    // The first video of the page has only 720.
+    assert_eq!(streams(&report.outputs[0].path), "h264,360 aac");
+}
+
+#[test]
+#[ignore = "needs yt-dlp and FFmpeg"]
+fn continues_after_a_stop() {
+    let folder = tempfile::tempdir().unwrap();
+    let task = Download {
+        source: url("/slow/clip.mp4").into(),
+        format: Format::default(),
+    };
+    let (outcome, events) = download(task.clone(), folder.path(), 40);
+    assert!(matches!(outcome, Outcome::Cancelled), "{outcome:?}");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, EventKind::Speed(1..)))
+    );
+    let left = names(folder.path());
+    assert_eq!(left.len(), 1);
+    assert!(left[0].starts_with(".ciut-download-"));
+
+    let (outcome, events) = download(task, folder.path(), 101);
+    assert!(matches!(outcome, Outcome::Done(_)), "{outcome:?}");
+    let first = events.iter().find_map(|event| match event {
+        EventKind::Progress(percent) => Some(*percent),
+        _ => None,
+    });
+    assert!(first.unwrap() >= 30, "started again at {first:?}");
+    assert_eq!(names(folder.path()), ["clip.mp4"]);
+    assert_eq!(streams(&folder.path().join("clip.mp4")), "h264,720 aac");
 }

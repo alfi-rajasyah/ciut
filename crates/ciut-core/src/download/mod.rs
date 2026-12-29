@@ -1,14 +1,18 @@
 //! Saves video and audio from a web page with the yt-dlp that the user installed.
 //!
-//! Start with [`DownloadUrl::parse`] and [`inspect`], and let the user choose from the result.
+//! Start with [`DownloadUrl::parse`] and [`inspect`], let the user choose from the result, and
+//! submit a [`Download`] for each video.
 
 mod error;
+mod folder;
 mod inspect;
+mod task;
 mod url;
 mod yt_dlp;
 
 pub use error::DownloadError;
 pub use inspect::{Entry, Found, Playlist, Quality, Subtitle, Video, inspect};
+pub use task::{AudioFormat, Download, Format};
 pub use url::DownloadUrl;
 
 /// Show this before the first download.
@@ -21,6 +25,13 @@ pub struct Source {
     /// Position in the playlist at `url`, starting at 1. Only for a playlist whose videos have no
     /// address of their own.
     item: Option<u32>,
+}
+
+impl From<DownloadUrl> for Source {
+    /// For an address that has one video. A playlist needs [`inspect`] first.
+    fn from(url: DownloadUrl) -> Self {
+        Self { url, item: None }
+    }
 }
 
 /// The type of a video file.

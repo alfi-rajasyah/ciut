@@ -20,6 +20,8 @@ pub enum DownloadError {
     Playlist,
     #[error("the video is not available in this format")]
     FormatUnavailable,
+    #[error("the same download is already running")]
+    AlreadyRunning,
     #[error("the connection to the site failed, try again to continue")]
     Network,
     /// A message from yt-dlp. It can contain the address.
@@ -38,6 +40,7 @@ impl DownloadError {
             Self::Live => "download_live",
             Self::Playlist => "download_playlist",
             Self::FormatUnavailable => "download_format_unavailable",
+            Self::AlreadyRunning => "download_already_running",
             Self::Network => "download_network",
             Self::YtDlp(_) => "download_yt_dlp",
         }

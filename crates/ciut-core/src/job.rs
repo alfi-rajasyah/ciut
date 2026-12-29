@@ -128,6 +128,11 @@ impl Context<'_> {
         self.plan.create(self.inputs.first(), suffix, extension)
     }
 
+    /// The folder that gets the outputs. It may not exist yet.
+    pub(crate) fn folder(&self) -> &Path {
+        self.plan.folder()
+    }
+
     /// Creates an output with its own name. Characters that are unsafe in a file name are
     /// replaced, so `stem` may come from a web page.
     pub fn create_named(&self, stem: &str, extension: &str) -> Result<OutputFile> {
@@ -140,6 +145,11 @@ impl Context<'_> {
         if self.percent.fetch_max(percent, Ordering::Relaxed) < percent {
             (self.emit)(EventKind::Progress(percent));
         }
+    }
+
+    /// Reports how fast a download is, in bytes per second.
+    pub fn speed(&self, bytes: u64) {
+        (self.emit)(EventKind::Speed(bytes));
     }
 
     /// Tells the user about something that does not stop the job, such as a lost signature.

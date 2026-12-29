@@ -61,10 +61,7 @@ pub struct Entry {
 /// Asks the site what is at this address. This can take many seconds, so do not call it on the
 /// thread of the user interface.
 pub fn inspect(url: &DownloadUrl, cancel: &CancelToken) -> Result<Found> {
-    let source = Source {
-        url: url.clone(),
-        item: None,
-    };
+    let source = Source::from(url.clone());
     let mut command = yt_dlp::command();
     command.args(["--dump-single-json", "--flat-playlist"]);
     let mut json = None;
@@ -287,7 +284,7 @@ pub(super) fn is_language(text: &str) -> bool {
         && !matches!(text, "all" | "live_chat" | "rechat" | "danmaku")
 }
 
-fn title(json: &Value) -> String {
+pub(super) fn title(json: &Value) -> String {
     let text = ["title", "id"]
         .into_iter()
         .filter_map(|key| json[key].as_str())
