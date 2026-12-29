@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.91"
+rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/alfi-rajasyah/ciut"
 publish = false
@@ -27,3 +27,13 @@ all = { level = "warn", priority = -1 }
 [profile.release]
 lto = "thin"
 strip = "symbols"
+
+# Image codecs are very slow without optimization, which would make the tests take minutes.
+[profile.dev.package]
+av1oxide.opt-level = 3
+jpeg-encoder.opt-level = 3
+mozjpeg-rs.opt-level = 3
+oxipng.opt-level = 3
+rav1e = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+ravif.opt-level = 3
+v_frame.opt-level = 3
