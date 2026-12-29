@@ -209,8 +209,10 @@ fn print_entry(entry: &Entry) {
                 let sizes = if report.input_bytes == 0 {
                     // A download has no input to compare with.
                     format_size(output.bytes)
+                } else if report.outputs.len() > 1 {
+                    format_size(output.bytes)
                 } else if saved < 0.0 {
-                    // Only a conversion can be larger.
+                    // Only an edit or a conversion can be larger.
                     format!("{before} -> {result}")
                 } else {
                     format!("{before} -> {result}, {saved:.0}% saved")

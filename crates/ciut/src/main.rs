@@ -5,6 +5,8 @@ mod doctor;
 mod download;
 mod files;
 mod image;
+mod password;
+mod pdf;
 mod quality;
 mod run;
 mod serve;
@@ -34,7 +36,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Make images, videos, and audio files smaller.
+    /// Make PDFs, images, videos, and audio files smaller.
     Compress(compress::Args),
     /// Change the format of images, video, and audio files.
     Convert(convert::Args),
@@ -44,8 +46,20 @@ enum Command {
     Crop(image::CropArgs),
     /// Turn images.
     Rotate(image::RotateArgs),
-    /// Remove metadata from images, such as the GPS position. The pixels do not change.
+    /// Remove metadata from images and PDFs, such as the GPS position. The pixels do not change.
     Strip(image::StripArgs),
+    /// Join PDFs into one.
+    Merge(pdf::MergeArgs),
+    /// Make several PDFs from one.
+    Split(pdf::SplitArgs),
+    /// Delete, extract, reorder, or rotate pages of PDFs.
+    Pages(pdf::PagesArgs),
+    /// Add a password to PDFs, or change it.
+    Lock(pdf::LockArgs),
+    /// Remove the password of PDFs. You need to know it.
+    Unlock(pdf::UnlockArgs),
+    /// Show or change the title, author, subject, and keywords of PDFs.
+    Metadata(pdf::MetadataArgs),
     /// Save the part of a video or audio file between two times.
     Trim(av::TrimArgs),
     /// Make an animated GIF from a video.
@@ -89,6 +103,12 @@ fn run(command: Option<Command>, log: Arc<Log>) -> Result<ExitCode, ConfigError>
         Some(Command::Crop(args)) => image::crop(args, &config?, &log),
         Some(Command::Rotate(args)) => image::rotate(args, &config?, &log),
         Some(Command::Strip(args)) => image::strip(args, &config?, &log),
+        Some(Command::Merge(args)) => pdf::merge(args, &config?, &log),
+        Some(Command::Split(args)) => pdf::split(args, &config?, &log),
+        Some(Command::Pages(args)) => pdf::pages(args, &config?, &log),
+        Some(Command::Lock(args)) => pdf::lock(args, &config?, &log),
+        Some(Command::Unlock(args)) => pdf::unlock(args, &config?, &log),
+        Some(Command::Metadata(args)) => pdf::metadata(args, &config?, &log),
         Some(Command::Trim(args)) => av::trim(args, &config?, &log),
         Some(Command::Gif(args)) => av::gif(args, &config?, &log),
         Some(Command::Audio(args)) => av::audio(args, &config?, &log),
