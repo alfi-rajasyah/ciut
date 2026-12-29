@@ -22,6 +22,9 @@ pub enum DownloadError {
     FormatUnavailable,
     #[error("the same download is already running")]
     AlreadyRunning,
+    /// Only for [`Source::public`](super::Source::public).
+    #[error("this address leads to a private network, which is not allowed here")]
+    NotPublic,
     #[error("the connection to the site failed, try again to continue")]
     Network,
     /// A message from yt-dlp. It can contain the address.
@@ -41,6 +44,7 @@ impl DownloadError {
             Self::Playlist => "download_playlist",
             Self::FormatUnavailable => "download_format_unavailable",
             Self::AlreadyRunning => "download_already_running",
+            Self::NotPublic => "download_not_public",
             Self::Network => "download_network",
             Self::YtDlp(_) => "download_yt_dlp",
         }
