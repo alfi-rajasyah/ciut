@@ -45,7 +45,7 @@ fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-curl -fL --retry 3 --silent --show-error -o "$tmp/opentui.zip" \
+curl -fL --retry 5 --retry-all-errors --silent --show-error -o "$tmp/opentui.zip" \
   "https://github.com/anomalyco/opentui/releases/download/v$version/opentui-native-v$version-$platform.zip"
 
 if command -v sha256sum >/dev/null; then
@@ -60,6 +60,11 @@ fi
 
 rm -rf "$target"
 mkdir -p "$target"
-unzip -q "$tmp/opentui.zip" -d "$target"
+if command -v unzip >/dev/null; then
+  unzip -q "$tmp/opentui.zip" -d "$target"
+else
+  # Git Bash has no unzip, but the tar.exe in Windows reads zip files.
+  "$(cygpath -S)/tar.exe" -xf "$(cygpath -w "$tmp/opentui.zip")" -C "$(cygpath -w "$target")"
+fi
 echo "$stamp" > "$target/.stamp"
 echo "Installed OpenTUI $stamp"

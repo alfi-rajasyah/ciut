@@ -19,7 +19,7 @@ means "to shrink" in Indonesian.
 ## Build from source
 
 You need [Rust](https://rustup.rs), plus `bash`, `curl`, and `unzip`. On
-Windows, use Git Bash and the MSVC toolchain.
+Windows, use Git Bash, which is enough by itself, and the MSVC toolchain.
 
 ```sh
 bash scripts/fetch-opentui.sh

@@ -20,7 +20,8 @@
 
 ## Checks
 
-CI runs these on Linux, macOS, and Windows:
+CI runs these on Linux only. If a change depends on the operating system, test it
+there yourself:
 
 ```sh
 cargo fmt --all --check
