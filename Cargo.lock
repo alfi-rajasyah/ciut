@@ -151,6 +151,7 @@ dependencies = [
  "oxipng",
  "process-wrap",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "toml",

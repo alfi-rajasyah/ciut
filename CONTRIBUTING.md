@@ -16,7 +16,8 @@
 | `crates/ciut` | The `ciut` binary and its CLI |
 | `corpus` | Rules for the test files |
 
-`cargo test -p ciut-core` works without the OpenTUI library.
+`cargo test -p ciut-core` works without the OpenTUI library. The video and audio
+tests need FFmpeg and are skipped without it.
 
 ## Checks
 

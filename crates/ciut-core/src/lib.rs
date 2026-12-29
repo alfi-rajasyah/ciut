@@ -4,6 +4,7 @@
 //! [`Queue`], and reacts to the [`Event`]s. The queue, not the engine, decides whether and where a
 //! result is saved, so the rules that protect the original file live in one place.
 
+pub mod av;
 mod compress;
 mod config;
 mod doctor;

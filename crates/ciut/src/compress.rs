@@ -178,7 +178,9 @@ fn exit_code(entries: &[Entry]) -> u8 {
     let engine_missing = |entry: &Entry| {
         matches!(
             entry.outcome,
-            Some(Outcome::Failed(Error::EngineMissing(_)))
+            Some(Outcome::Failed(
+                Error::EngineMissing(_) | Error::EncoderMissing(_)
+            ))
         )
     };
     let failures = entries.iter().filter(failed).count();

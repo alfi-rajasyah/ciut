@@ -26,6 +26,7 @@ jobs:
         with:
           path: vendor/opentui-native
           key: opentui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-opentui.sh') }}
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: bash scripts/fetch-opentui.sh
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
