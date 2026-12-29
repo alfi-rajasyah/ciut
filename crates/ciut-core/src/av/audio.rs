@@ -1,4 +1,4 @@
-use std::{path::PathBuf, process::Command};
+use std::{path::PathBuf, process::Command, str::FromStr};
 
 use super::{
     ffmpeg::{Ffmpeg, Run, Sink},
@@ -56,6 +56,17 @@ impl AudioFormat {
                 cover: false,
             },
         }
+    }
+}
+
+impl FromStr for AudioFormat {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|format| format.name().eq_ignore_ascii_case(text))
+            .ok_or("expected mp3, aac, or opus")
     }
 }
 
