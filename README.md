@@ -13,6 +13,8 @@ means "to shrink" in Indonesian.
 ciut compress photo.jpg                       # saves photo-compressed.jpg
 ciut compress photos/*.jpg -p max --out small # light, balanced, or max
 ciut compress photo.jpg --json                # for scripts
+ciut compress talk.mp4 --codec h265           # h264, h265, or av1
+ciut convert talk.mov --to mp4                # saves talk.mp4
 ciut trim talk.mp4 --from 1:30 --to 2:00      # saves talk-trimmed.mp4
 ciut gif talk.mp4 --to 5                      # saves talk.gif
 ciut audio talk.mp4 --format mp3              # saves talk.mp3

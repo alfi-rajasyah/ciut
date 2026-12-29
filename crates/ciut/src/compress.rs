@@ -1,8 +1,11 @@
 use std::process::ExitCode;
 
-use ciut_core::{Config, Log, Preset};
+use ciut_core::{
+    Config, Error, FileKind, Log, Mode, Preset,
+    av::{CompressAudio, CompressVideo, VideoCodec},
+};
 
-use crate::files::Files;
+use crate::{av::parse_bitrate, files::Files};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -13,18 +16,43 @@ pub struct Args {
     #[arg(short, long)]
     preset: Option<Preset>,
 
+    /// Only for video: h264, h265, or av1
+    #[arg(long)]
+    codec: Option<VideoCodec>,
+
+    /// Only for audio, such as 96k
+    #[arg(
+        long,
+        value_parser = parse_bitrate,
+        conflicts_with_all = ["preset", "codec"],
+    )]
+    bitrate: Option<u32>,
+
     /// Replace the original files
     #[arg(long, conflicts_with_all = ["out", "output"])]
     in_place: bool,
 }
 
 pub fn run(args: Args, config: &Config, log: &Log) -> ExitCode {
-    let preset = args.preset.unwrap_or(config.preset);
+    let mode = Mode::Preset(args.preset.unwrap_or(config.preset));
+    let (codec, bitrate) = (args.codec, args.bitrate);
     args.files.run(
         "compress",
         args.in_place,
         config,
         log,
-        |input, destination| ciut_core::compress(input, preset, destination),
+        |input, destination| match FileKind::from_path(&input) {
+            Some(FileKind::Video) if bitrate.is_none() => {
+                CompressVideo { mode, codec }.job(input, destination)
+            }
+            Some(FileKind::Audio) if codec.is_none() => {
+                CompressAudio { mode, bitrate }.job(input, destination)
+            }
+            _ if codec.is_some() => Err(Error::InvalidOptions("--codec is only for video".into())),
+            _ if bitrate.is_some() => {
+                Err(Error::InvalidOptions("--bitrate is only for audio".into()))
+            }
+            _ => ciut_core::compress(input, mode, destination),
+        },
     )
 }

@@ -377,6 +377,8 @@ fn video_commands_check_their_options_first() {
         &["audio", "a.mp4", "--format", "wav"],
         &["audio", "a.mp4", "--bitrate", "9000k"],
         &["gif", "a.mp4", "--fps", "fast"],
+        &["convert", "a.mp4"],
+        &["convert", "a.mp4", "--to", "doc"],
     ] {
         assert_eq!(code(&sandbox.ciut(args)), 2, "{args:?}");
     }
@@ -390,7 +392,8 @@ fn video_commands_explain_a_missing_ffmpeg() {
         &["trim", "a.mp4", "--to", "5"][..],
         &["audio", "a.mp4"],
         &["gif", "a.mp4"],
-        &["compress", "a.mp4"],
+        &["compress", "a.mp4", "--codec", "h265"],
+        &["convert", "a.mp4", "--to", "webm"],
     ] {
         let output = sandbox
             .command(args)

@@ -1,4 +1,4 @@
-use std::{path::PathBuf, process::Command};
+use std::{path::PathBuf, process::Command, str::FromStr};
 
 use super::{
     audio::{AudioCodec, EXACT_COPY, for_channels},
@@ -75,6 +75,17 @@ impl VideoCodec {
             Self::H265 => 0.7,
             Self::Av1 => 0.6,
         }
+    }
+}
+
+impl FromStr for VideoCodec {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|codec| codec.name().eq_ignore_ascii_case(text))
+            .ok_or("expected h264, h265, or av1")
     }
 }
 
@@ -171,6 +182,17 @@ impl VideoFormat {
             Self::Mp4 | Self::Mov if codec == "mov_text" => Some("copy"),
             Self::Mp4 | Self::Mov => Some("mov_text"),
         }
+    }
+}
+
+impl FromStr for VideoFormat {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|format| format.name().eq_ignore_ascii_case(text))
+            .ok_or("expected mp4, mkv, webm, or mov")
     }
 }
 

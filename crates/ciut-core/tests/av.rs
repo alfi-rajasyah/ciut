@@ -394,7 +394,12 @@ fn compresses_every_audio_format() {
         ("f.wav", "f-compressed.mp3"),
         ("g.flac", "g-compressed.mp3"),
     ] {
-        let input = folder.make(name, &["anoisesrc=r=48000:d=3"], loud);
+        // Some versions of FFmpeg have no Vorbis encoder, and then put FLAC in an OGG file.
+        let mut options = loud.to_vec();
+        if name == "e.ogg" {
+            options.extend(["-c:a", "libopus"]);
+        }
+        let input = folder.make(name, &["anoisesrc=r=48000:d=3"], &options);
         let output = done(ciut_core::compress(input.clone(), Preset::Max, BESIDE));
         assert_eq!(output, folder.path(expected));
         assert!(size(&output) < size(&input));
