@@ -475,3 +475,31 @@ fn refuses_impossible_options() {
         assert!(matches!(result, Err(Error::InvalidOptions(_))));
     }
 }
+
+#[test]
+#[ignore = "needs yt-dlp and FFmpeg"]
+fn converts_and_compresses_the_download() {
+    let folder = tempfile::tempdir().unwrap();
+    let start = |next: fn(PathBuf) -> ciut_core::Result<Job>| {
+        let job = Download::new(url("/video.html"), Format::default())
+            .job_then(Destination::Folder(folder.path().into()), next)
+            .unwrap();
+        let (outcome, events) = run(job, 101);
+        let Outcome::Done(report) = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(warnings(&events), [""; 0]);
+        streams(&report.outputs[0].path)
+    };
+    let compressed =
+        start(|file| ciut_core::compress(file, ciut_core::Preset::Max, Destination::BesideInput));
+    assert!(compressed.contains("aac"), "{compressed}");
+    let audio = start(|file| {
+        let convert = ciut_core::av::ConvertAudio {
+            format: ciut_core::av::AudioFormat::Mp3,
+            bitrate: None,
+        };
+        convert.job(file, Destination::BesideInput)
+    });
+    assert_eq!(audio, "mp3");
+}
