@@ -842,7 +842,9 @@ impl Screen {
     fn params(&self, painter: &mut Painter<'_>, layout: &Layout, params: &Params) {
         let text = self.model.text;
         let title = params.action.name(text);
-        let height = params.list.len() as u32 + 6;
+        let details = params.details.len();
+        let gap = if details > 0 { 1 } else { 0 };
+        let height = (params.list.len() + details + gap) as u32 + 6;
         let area = self.dialog(painter, layout, title, 68, height);
         for (index, param) in params.list.iter().enumerate() {
             let y = area.y + index as i32;
@@ -853,7 +855,14 @@ impl Screen {
                 Value::Choice { choices, index } => {
                     painter.text(x, y, &format!("< {} >", choices[*index]), style);
                 }
-                Value::Text { line, example } => {
+                Value::Text {
+                    line,
+                    example,
+                    is_password,
+                    ..
+                } => {
+                    let masked = line.masked();
+                    let line = if *is_password { &masked } else { line };
                     let width = area.width - LABELS as u32 - 1;
                     if line.text().is_empty() {
                         let style = if at_cursor { style } else { self.styles.muted };
@@ -868,8 +877,17 @@ impl Screen {
                 }
             }
         }
+        let y = area.y + (params.list.len() + gap) as i32;
+        for (y, (label, value)) in (y..).zip(&params.details) {
+            painter.text(area.x + 1, y, label, self.styles.muted);
+            let value = keep_start(painter, &clean(value), area.width - LABELS as u32 - 1);
+            painter.text(area.x + LABELS, y, &value, self.styles.muted);
+        }
         let y = area.y + area.height as i32 - 3;
         let mut keys = text.keys_params;
+        if !params.action.can_be_preset() {
+            keys = text.keys_params_password;
+        }
         if let Some(name) = &params.name {
             keys = text.keys_preset_name;
             let _ = self.label(painter, area, y, text.preset_name, true);

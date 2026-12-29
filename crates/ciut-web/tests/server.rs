@@ -241,7 +241,15 @@ fn compresses_and_downloads() {
     assert_eq!(state["files"][1]["name"], "my photo.jpg");
     assert_eq!(
         state["files"][0]["actions"],
-        json!(["compress", "compress-to-size"])
+        json!([
+            "compress",
+            "compress-to-size",
+            "resize",
+            "convert-image",
+            "rotate",
+            "crop",
+            "remove-metadata"
+        ])
     );
 
     for file in [first, second, broken] {
@@ -295,14 +303,40 @@ fn checks_the_options() {
     let client = Client::start(|_| {});
     let file = client.upload("a.png", &photo(50, ImageFormat::Png));
     let code = |options| client.run(file, options).1["code"].clone();
-    assert_eq!(
-        code(json!({ "action": "compress", "preset": "tiny" })),
-        "invalid_options"
-    );
-    assert_eq!(
-        code(json!({ "action": "compress-to-size", "size": "big" })),
-        "invalid_options"
-    );
+    for (options, expected) in [
+        (
+            json!({ "action": "compress", "preset": "tiny" }),
+            "invalid_options",
+        ),
+        (
+            json!({ "action": "compress-to-size", "size": "big", "keep_smallest": false }),
+            "invalid_size",
+        ),
+        (
+            json!({ "action": "resize", "new_size": "" }),
+            "invalid_new_size",
+        ),
+        (json!({ "action": "crop", "part": "round" }), "invalid_crop"),
+        (
+            json!({ "action": "trim", "start": "a", "end": "", "fast": true }),
+            "invalid_time",
+        ),
+        (
+            json!({ "action": "trim", "start": "", "end": "", "fast": true }),
+            "no_range",
+        ),
+        (
+            json!({ "action": "trim", "start": "2", "end": "1", "fast": true }),
+            "end_before_start",
+        ),
+        // The right values, but for another type of file.
+        (
+            json!({ "action": "trim", "start": "1", "end": "2", "fast": true }),
+            "unsupported",
+        ),
+    ] {
+        assert_eq!(code(options), expected);
+    }
     assert_eq!(client.run(file, json!({ "action": "explode" })).0, 422);
     assert_eq!(client.run(99, max()).0, 404);
     assert_eq!(
@@ -410,4 +444,47 @@ fn deletes_everything_when_it_stops() {
     drop(client);
     drop(events);
     assert!(!folder.exists());
+}
+
+#[test]
+fn edits_images() {
+    let client = Client::start(|_| {});
+    let file = client.upload("a.png", &photo(100, ImageFormat::Png));
+    for (options, name, size) in [
+        (
+            json!({ "action": "resize", "new_size": "50 x 20" }),
+            "a-resized.png",
+            (50, 20),
+        ),
+        (
+            json!({ "action": "crop", "part": "2:1" }),
+            "a-cropped.png",
+            (100, 50),
+        ),
+        (
+            json!({ "action": "convert-image", "format": "jpg" }),
+            "a.jpg",
+            (100, 100),
+        ),
+        (
+            json!({ "action": "rotate", "degrees": "270" }),
+            "a-rotated.png",
+            (100, 100),
+        ),
+        (
+            json!({ "action": "remove-metadata" }),
+            "a-no-metadata.png",
+            (100, 100),
+        ),
+    ] {
+        let (status, answer) = client.run(file, options);
+        assert_eq!(status, 200, "{answer}");
+        let state = client.wait_until_finished();
+        let job = state["jobs"].as_array().unwrap().last().unwrap();
+        assert_eq!(job["results"][0]["name"], name, "{state}");
+        let result = client.get(&format!("/api/jobs/{}/results/0", job["id"]));
+        let result = result.into_body().read_to_vec().unwrap();
+        let picture = image::load_from_memory(&result).unwrap();
+        assert_eq!((picture.width(), picture.height()), size);
+    }
 }
