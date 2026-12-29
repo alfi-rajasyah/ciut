@@ -34,6 +34,7 @@ ciut audio talk.mp4 --format mp3              # saves talk.mp3
 ciut download URL --info                      # shows what is available
 ciut download URL --quality 1080p             # or --audio-only
 ciut download URL --compress                  # saves only the smaller file
+ciut serve                                    # opens Ciut in your browser
 ciut doctor                                   # checks FFmpeg and yt-dlp
 ```
 
