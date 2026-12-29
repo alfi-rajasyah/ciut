@@ -10,14 +10,13 @@ use ciut_core::{
 use opentui::prelude::*;
 
 use crate::{
-    actions::Action,
     browser::{self, Entry, File},
     commands::Command,
     download::{Dialog, Field, Form, Picker},
     jobs::{Item, State, saved_percent},
     layout::{Area, Layout, scroll},
     line_edit::LineEdit,
-    model::{Find, Focus, Model, Overlay, Question},
+    model::{Choice, Find, Focus, Model, Overlay, Question},
     params::{Params, Value},
     text::Key,
 };
@@ -281,8 +280,8 @@ impl Screen {
         let model = &self.model;
         self.title(painter, area, model.text.actions, Focus::Actions);
         let targets = model.targets();
-        let actions = Action::for_files(&targets);
-        if actions.is_empty() {
+        let choices = model.choices();
+        if choices.is_empty() {
             let message = if targets.is_empty() {
                 model.text.select_first
             } else {
@@ -290,11 +289,17 @@ impl Screen {
             };
             painter.text(area.x + 1, area.y, message, self.styles.muted);
         }
-        let cursor = model.action_cursor.min(actions.len().saturating_sub(1));
+        let cursor = model.action_cursor.min(choices.len().saturating_sub(1));
         let rows = area.height as usize;
-        let top = scroll(0, cursor, rows, actions.len());
-        for (index, action) in actions.iter().enumerate().skip(top).take(rows) {
-            let row = Row::text(action.name(model.text));
+        let top = scroll(0, cursor, rows, choices.len());
+        for (index, choice) in choices.iter().enumerate().skip(top).take(rows) {
+            let row = match *choice {
+                Choice::Action(action) => Row::text(action.name(model.text)),
+                Choice::Saved(index) => Row {
+                    detail: "preset".into(),
+                    ..Row::text(&model.saved[index].name)
+                },
+            };
             self.row(
                 painter,
                 area,
@@ -486,10 +491,12 @@ impl Screen {
         let text = self.model.text;
         let (question, detail) = match question {
             Question::ReplaceOriginals(..) => (text.confirm_replace, text.confirm_replace_detail),
+            Question::DeletePreset(preset) => (text.confirm_delete_preset, preset.name.as_str()),
             Question::Quit => (text.confirm_quit, text.confirm_quit_detail),
         };
         let area = self.dialog(painter, layout, question, 50, 5);
-        painter.text(area.x, area.y, detail, self.styles.base);
+        let detail = keep_ends(painter, &clean(detail), area.width);
+        painter.text(area.x, area.y, &detail, self.styles.base);
         self.keys(painter, area.x, area.y + 2, text.keys_confirm);
     }
 
@@ -527,6 +534,7 @@ impl Screen {
             Focus::Files if model.shows_selection => model.text.keys_selected,
             Focus::Files if model.enter_opens_folder() => model.text.keys_folder,
             Focus::Files => model.text.keys_file,
+            Focus::Actions if model.current_saved().is_some() => model.text.keys_saved,
             Focus::Actions => model.text.keys_actions,
             Focus::Options => model.text.keys_options,
             Focus::Queue if model.jobs.current().is_some_and(Item::needs_password) => {
@@ -628,7 +636,7 @@ impl Screen {
             height: area.height - 4,
             ..area
         };
-        let commands = Command::find(find.query.text(), text);
+        let commands = Command::find(find.query.text(), text, &self.model.saved);
         if commands.is_empty() {
             painter.text(list.x, list.y, text.no_command, self.styles.muted);
         }
@@ -641,7 +649,12 @@ impl Screen {
                 style = self.styles.cursor;
                 painter.text(list.x, y, &" ".repeat(list.width as usize), style);
             }
-            painter.text(list.x + 1, y, &command.name(text), style);
+            painter.text(
+                list.x + 1,
+                y,
+                &clean(&command.name(text, &self.model.saved)),
+                style,
+            );
         }
         let y = area.y + area.height as i32 - 1;
         self.keys(painter, area.x, y, text.keys_find);
@@ -833,7 +846,7 @@ impl Screen {
         let area = self.dialog(painter, layout, title, 68, height);
         for (index, param) in params.list.iter().enumerate() {
             let y = area.y + index as i32;
-            let at_cursor = index == params.cursor;
+            let at_cursor = index == params.cursor && params.name.is_none();
             let style = self.label(painter, area, y, param.label, at_cursor);
             let x = area.x + LABELS;
             match &param.value {
@@ -856,10 +869,23 @@ impl Screen {
             }
         }
         let y = area.y + area.height as i32 - 3;
+        let mut keys = text.keys_params;
+        if let Some(name) = &params.name {
+            keys = text.keys_preset_name;
+            let _ = self.label(painter, area, y, text.preset_name, true);
+            self.line_edit(
+                painter,
+                area.x + LABELS,
+                y,
+                area.width - LABELS as u32 - 1,
+                name,
+            );
+        }
         if let Some(problem) = params.problem {
+            let y = if params.name.is_some() { y + 1 } else { y };
             painter.text(area.x, y, problem, self.styles.bad);
         }
-        self.keys(painter, area.x, y + 2, text.keys_params);
+        self.keys(painter, area.x, y + 2, keys);
     }
 
     /// The label and the current choice.
