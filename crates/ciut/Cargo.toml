@@ -1,0 +1,16 @@
+[package]
+name = "ciut"
+description = "Shrink your files. Keep them yours."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ciut-tui.workspace = true
+clap.workspace = true
+
+[lints]
+workspace = true

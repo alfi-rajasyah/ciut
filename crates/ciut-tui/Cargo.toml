@@ -1,0 +1,15 @@
+[package]
+name = "ciut-tui"
+description = "Terminal UI of Ciut"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+opentui.workspace = true
+
+[lints]
+workspace = true
