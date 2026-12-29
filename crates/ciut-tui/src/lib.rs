@@ -8,6 +8,7 @@ mod jobs;
 mod layout;
 mod line_edit;
 mod model;
+mod params;
 mod paths;
 mod text;
 mod view;
@@ -402,6 +403,39 @@ mod tests {
         app.press("y");
         wait_for(&app, "1/1 finished");
         shows(&app, &["photo.jpg", "[ ] Replace the original files"]);
+    }
+
+    #[test]
+    fn asks_for_the_values_of_an_action() {
+        let folder = folder();
+        fs::write(folder.path().join("clip.mp4"), [0; 10]).unwrap();
+        let app = start(folder.path());
+        app.press("/");
+        app.type_text("trim");
+        app.press("enter");
+        shows(&app, &["Select files to see actions."]);
+        app.press("down");
+        app.press("down");
+        shows(&app, &["Convert video", "Make a GIF"]);
+        app.press("/");
+        app.type_text("trim");
+        app.press("enter");
+        shows(&app, &["such as 1:30", "< Exact >"]);
+        app.press("enter");
+        shows(&app, &["Type a start or an end."]);
+        app.type_text("1:30");
+        app.press("down");
+        app.type_text("90");
+        app.press("down");
+        app.press("left");
+        app.press("enter");
+        shows(&app, &["The end must be after", "< Fast"]);
+        app.press("up");
+        app.press("backspace");
+        app.type_text("1");
+        app.press("enter");
+        // It is not a real video, and this computer may have no FFmpeg.
+        wait_for(&app, "1/1 finished, 1 failed");
     }
 
     #[test]

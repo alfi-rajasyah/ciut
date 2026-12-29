@@ -18,8 +18,12 @@ use crate::{
     layout::{Area, Layout, scroll},
     line_edit::LineEdit,
     model::{Find, Focus, Model, Overlay, Question},
+    params::{Params, Value},
     text::Key,
 };
+
+/// Where the values of a dialog start.
+const LABELS: i32 = 22;
 
 /// Carries the result of the tool check to the UI thread.
 pub struct ToolsChecked(pub Vec<ToolCheck>);
@@ -425,10 +429,12 @@ impl Screen {
                 )
             }
             State::Finished(Outcome::Done(report)) => {
-                // A download has no original to compare with.
-                let sizes = match report.input_bytes {
-                    0 => format_size(report.output_bytes()),
-                    input => self.sizes(input, report.output_bytes()),
+                let sizes = if item.is_compression() {
+                    self.sizes(report.input_bytes, report.output_bytes())
+                } else {
+                    let output = report.outputs.first().map(|output| &output.path);
+                    let name = output.map(|path| browser::name(path)).unwrap_or_default();
+                    format!("{name}, {}", format_size(report.output_bytes()))
                 };
                 (format!("{}  {sizes}", text.done), self.styles.good)
             }
@@ -477,7 +483,7 @@ impl Screen {
     fn confirm(&self, painter: &mut Painter<'_>, layout: &Layout, question: Question) {
         let text = self.model.text;
         let (question, detail) = match question {
-            Question::ReplaceOriginals(_) => (text.confirm_replace, text.confirm_replace_detail),
+            Question::ReplaceOriginals(..) => (text.confirm_replace, text.confirm_replace_detail),
             Question::Quit => (text.confirm_quit, text.confirm_quit_detail),
         };
         let area = self.dialog(painter, layout, question, 50, 5);
@@ -758,7 +764,6 @@ impl Screen {
     }
 
     fn form(&self, painter: &mut Painter<'_>, layout: &Layout, form: &Form) {
-        const LABELS: i32 = 22;
         let text = &self.model.text.download;
         let fields = form.fields();
         let height = fields.len() as u32 + 8;
@@ -778,12 +783,7 @@ impl Screen {
         for (index, field) in fields.iter().enumerate() {
             let y = area.y + 2 + index as i32;
             let (label, value) = self.field(form, *field);
-            let (mut style, mut label_style) = (self.styles.base, self.styles.muted);
-            if index == form.cursor {
-                (style, label_style) = (self.styles.cursor, self.styles.cursor);
-                painter.text(area.x, y, &" ".repeat(area.width as usize), style);
-            }
-            painter.text(area.x + 1, y, label, label_style);
+            let style = self.label(painter, area, y, label, index == form.cursor);
             painter.text(area.x + LABELS, y, &format!("< {value} >"), style);
         }
 
@@ -794,6 +794,60 @@ impl Screen {
         let folder = keep_end(painter, &clean(&folder.to_string_lossy()), room);
         painter.text(area.x, y, &format!("{label} {folder}"), self.styles.muted);
         self.keys(painter, area.x, y + 2, text.keys_form);
+    }
+
+    /// Draws the label of a field and returns the style of its value.
+    fn label(
+        &self,
+        painter: &mut Painter<'_>,
+        area: Area,
+        y: i32,
+        label: &str,
+        at_cursor: bool,
+    ) -> Style {
+        let (mut style, mut label_style) = (self.styles.base, self.styles.muted);
+        if at_cursor {
+            (style, label_style) = (self.styles.cursor, self.styles.cursor);
+            painter.text(area.x, y, &" ".repeat(area.width as usize), style);
+        }
+        painter.text(area.x + 1, y, label, label_style);
+        style
+    }
+
+    fn params(&self, painter: &mut Painter<'_>, layout: &Layout, params: &Params) {
+        let text = self.model.text;
+        let title = params.action.name(text);
+        let height = params.list.len() as u32 + 6;
+        let area = self.dialog(painter, layout, title, 68, height);
+        for (index, param) in params.list.iter().enumerate() {
+            let y = area.y + index as i32;
+            let at_cursor = index == params.cursor;
+            let style = self.label(painter, area, y, param.label, at_cursor);
+            let x = area.x + LABELS;
+            match &param.value {
+                Value::Choice { choices, index } => {
+                    painter.text(x, y, &format!("< {} >", choices[*index]), style);
+                }
+                Value::Text { line, example } => {
+                    let width = area.width - LABELS as u32 - 1;
+                    if line.text().is_empty() {
+                        let style = if at_cursor { style } else { self.styles.muted };
+                        painter.text(x + 2, y, example, style);
+                    }
+                    if at_cursor {
+                        self.line_edit(painter, x, y, width, line);
+                    } else {
+                        let value = keep_start(painter, line.text(), width);
+                        painter.text(x, y, &value, style);
+                    }
+                }
+            }
+        }
+        let y = area.y + area.height as i32 - 3;
+        if let Some(problem) = params.problem {
+            painter.text(area.x, y, problem, self.styles.bad);
+        }
+        self.keys(painter, area.x, y + 2, text.keys_params);
     }
 
     /// The label and the current choice.
@@ -924,6 +978,7 @@ impl Component for Screen {
             Some(Overlay::OpenPath(line)) => self.open_path(painter, &layout, line),
             Some(Overlay::Find(find)) => self.find(painter, &layout, find),
             Some(Overlay::Doctor(checks)) => self.doctor(painter, &layout, checks.as_deref()),
+            Some(Overlay::Params(params)) => self.params(painter, &layout, params),
             Some(Overlay::Download(dialog)) => self.download(painter, &layout, dialog),
             None => {}
         }
