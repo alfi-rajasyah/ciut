@@ -2,8 +2,8 @@
 
 pub const MIN_WIDTH: u32 = 60;
 pub const MIN_HEIGHT: u32 = 16;
-/// Three presets and the choice to replace the originals.
-const OPTIONS: u32 = 4;
+/// Three presets, the choice to replace the originals, and where results go.
+const OPTIONS: u32 = 5;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Area {

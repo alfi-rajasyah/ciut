@@ -80,7 +80,7 @@ pub fn run(args: Args, config: &Config, log: &Log) -> ExitCode {
     let queue = Queue::new(args.jobs.unwrap_or(config.workers()), move |event| {
         let _ = events.send(Message::Event(event));
     });
-    // Without this handler, Ctrl+C still stops Ciut but leaves temporary files.
+    // Without this handler, Ctrl+C or a closed terminal leaves temporary files and running programs.
     let _ = ctrlc::set_handler(move || {
         let _ = sender.send(Message::Interrupt);
     });
@@ -138,7 +138,7 @@ pub fn run(args: Args, config: &Config, log: &Log) -> ExitCode {
             continue;
         };
         match event.kind {
-            EventKind::Started => {}
+            EventKind::Started | EventKind::Speed(_) => {}
             EventKind::Progress(percent) => entry.percent = percent,
             EventKind::Warning(message) => entry.warnings.push(message),
             EventKind::Finished(outcome) => {

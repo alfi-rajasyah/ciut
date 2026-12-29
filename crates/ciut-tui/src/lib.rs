@@ -2,6 +2,7 @@
 
 mod actions;
 mod browser;
+mod commands;
 mod jobs;
 mod layout;
 mod line_edit;
@@ -10,28 +11,36 @@ mod paths;
 mod text;
 mod view;
 
-use std::{cell::Cell, error::Error, path::PathBuf};
+use std::{cell::Cell, env, error::Error, sync::Arc};
 
-use ciut_core::{Config, Event, Queue};
-
-use opentui::prelude::{App, AppOptions, Container, Custom, Theme, Widget};
+use ciut_core::{Config, Event, Log, Queue, Theme};
+use opentui::prelude::{App, AppOptions, Container, Custom, Widget};
 
 use crate::{
-    model::Model,
-    view::{Screen, Styles},
+    model::{Model, Setup},
+    view::{Screen, ToolsChecked, app_theme},
 };
 
 /// Runs the terminal UI until the user quits.
-pub fn run(config: &Config) -> Result<(), Box<dyn Error>> {
+pub fn run(mut config: Config, log: Arc<Log>) -> Result<(), Box<dyn Error>> {
     // The convention of https://no-color.org.
-    let color = std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
-    let mut options = AppOptions::default().with_title("Ciut");
-    if !color {
-        options = options.with_theme(Theme::terminal());
+    if env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
+        config.theme = Theme::NoColor;
     }
-    let folder = std::env::current_dir()?;
+    let folder = env::current_dir()?;
+    let options = AppOptions::default()
+        .with_title("Ciut")
+        .with_theme(app_theme(config.theme));
     let app = App::new(options)?;
-    let screen = build(&app, folder, config, color)?;
+    let queue = queue(&app, &config);
+    let setup = Setup {
+        folder,
+        config,
+        queue,
+        log,
+        save_settings: |change| Config::update(|config| change(config)),
+    };
+    let screen = build(&app, setup)?;
     app.run()?;
     // Closing the queue waits for jobs that cannot stop at once. The terminal is normal again, so
     // tell the user why Ciut is not gone yet.
@@ -44,24 +53,17 @@ pub fn run(config: &Config) -> Result<(), Box<dyn Error>> {
 /// Carries an event to the UI thread. A message arrives by reference, so the cell gives it away.
 struct Message(Cell<Option<Event>>);
 
-fn build(
-    app: &App,
-    folder: PathBuf,
-    config: &Config,
-    color: bool,
-) -> std::io::Result<Custom<Screen>> {
-    let styles = if color {
-        Styles::new(&app.theme())
-    } else {
-        Styles::without_color()
-    };
+/// A queue that sends its events to the screen.
+fn queue(app: &App, config: &Config) -> Queue {
     let proxy = app.proxy();
-    let queue = Queue::new(config.workers(), move |event| {
+    Queue::new(config.workers(), move |event| {
         // The send fails once the app has quit.
         let _ = proxy.send(Message(Cell::new(Some(event))));
-    });
-    let model = Model::new(folder, &text::ENGLISH, config, queue)?;
-    let screen = Custom::new(app, Screen::new(model, styles))
+    })
+}
+
+fn build(app: &App, setup: Setup) -> std::io::Result<Custom<Screen>> {
+    let screen = Custom::new(app, Screen::new(Model::new(setup)?))
         .grow(1.0)
         .focusable(true);
     app.root().add(&screen);
@@ -74,14 +76,12 @@ fn build(
             }
         }
     });
-    if color {
+    app.on_message::<ToolsChecked>({
         let screen = screen.clone();
-        app.on_theme_mode(move |cx, mode| {
-            let theme = Theme::for_mode(mode);
-            cx.set_theme(theme);
-            screen.update(|screen| screen.styles = Styles::new(&theme));
-        });
-    }
+        move |_, ToolsChecked(checks)| {
+            screen.update(|screen| screen.model.tools_checked(checks.clone()));
+        }
+    });
     Ok(screen)
 }
 
@@ -105,7 +105,14 @@ mod tests {
 
     fn start(folder: &Path) -> TestApp {
         let app = TestApp::new(80, 24);
-        build(&app, folder.to_owned(), &Config::default(), true).unwrap();
+        let setup = Setup {
+            folder: folder.to_owned(),
+            config: Config::default(),
+            queue: queue(&app, &Config::default()),
+            log: Arc::new(Log::disabled()),
+            save_settings: |_| Ok(Config::default()),
+        };
+        build(&app, setup).unwrap();
         app
     }
 
@@ -227,6 +234,52 @@ mod tests {
         app.press("y");
         wait_for(&app, "1/1 finished");
         shows(&app, &["photo.jpg", "[ ] Replace the original files"]);
+    }
+
+    #[test]
+    fn finds_and_runs_commands() {
+        let folder = folder();
+        let app = start(folder.path());
+        app.press("/");
+        app.type_text("bahasa indo");
+        shows(&app, &["Find an action", "Language / Bahasa: Indonesia"]);
+        app.press("enter");
+        shows(&app, &["Aksi", "Antrean", "Hasil di samping file asli"]);
+        app.press("?");
+        shows(&app, &["Bantuan", "path-nya untuk memilih file."]);
+        app.press("escape");
+
+        app.press("/");
+        app.type_text("simpan folder ini");
+        app.press("enter");
+        shows(&app, &["Hasil ke /"]);
+        app.press("/");
+        app.type_text("kompres");
+        app.press("enter");
+        shows(&app, &["Pilih file untuk melihat aksi."]);
+        app.press("/");
+        app.type_text("tanpa warna");
+        app.press("enter");
+        shows(&app, &["─ Aksi ─"]);
+        app.press("/");
+        app.type_text("zzz");
+        app.press("enter");
+        shows(&app, &["Tidak ada aksi dengan nama ini."]);
+        app.press("escape");
+        app.press("q");
+        assert!(app.is_quitting());
+    }
+
+    #[test]
+    fn checks_the_optional_programs() {
+        let folder = folder();
+        let app = start(folder.path());
+        app.press("/");
+        app.type_text("doctor");
+        app.press("enter");
+        shows(&app, &["Optional programs"]);
+        wait_for(&app, "yt-dlp  for downloads");
+        shows(&app, &["FFmpeg", "Deno"]);
     }
 
     #[test]

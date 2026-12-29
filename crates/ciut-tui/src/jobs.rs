@@ -1,8 +1,10 @@
 //! The queue as the user sees it, including the jobs that finished.
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
-use ciut_core::{Event, EventKind, Job, JobId, Outcome, Queue};
+use ciut_core::{Event, EventKind, Job, JobId, Log, Outcome, Queue};
+
+use crate::actions::Action;
 
 pub enum State {
     Waiting,
@@ -12,6 +14,7 @@ pub enum State {
 
 pub struct Item {
     id: Option<JobId>,
+    action: Action,
     /// File name of the input.
     pub name: String,
     pub state: State,
@@ -34,6 +37,7 @@ pub struct Totals {
 
 pub struct Jobs {
     queue: Queue,
+    log: Arc<Log>,
     pub items: Vec<Item>,
     pub cursor: usize,
     /// The cursor follows the job that started last, until the user moves it.
@@ -41,22 +45,28 @@ pub struct Jobs {
 }
 
 impl Jobs {
-    pub fn new(queue: Queue) -> Self {
+    pub fn new(queue: Queue, log: Arc<Log>) -> Self {
         Self {
             queue,
+            log,
             items: Vec::new(),
             cursor: 0,
             follows: true,
         }
     }
 
-    pub fn submit(&mut self, name: String, job: ciut_core::Result<Job>) {
+    pub fn submit(&mut self, action: Action, name: String, job: ciut_core::Result<Job>) {
         let (id, state) = match job {
             Ok(job) => (Some(self.queue.submit(job)), State::Waiting),
-            Err(error) => (None, State::Finished(Outcome::Failed(error))),
+            Err(error) => {
+                let outcome = Outcome::Failed(error);
+                self.log.outcome(action.id(), &outcome);
+                (None, State::Finished(outcome))
+            }
         };
         self.items.push(Item {
             id,
+            action,
             name,
             state,
             warnings: Vec::new(),
@@ -82,8 +92,11 @@ impl Jobs {
                 }
             }
             EventKind::Progress(percent) => item.state = State::Running(percent),
+            // Only downloads have a speed.
+            EventKind::Speed(_) => {}
             EventKind::Warning(message) => item.warnings.push(message),
             EventKind::Finished(outcome) => {
+                self.log.outcome(item.action.id(), &outcome);
                 let saved_here = matches!(&outcome, Outcome::Done(report)
                     if report.outputs.iter().any(|output| output.path.parent() == Some(folder)));
                 item.state = State::Finished(outcome);

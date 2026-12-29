@@ -24,6 +24,8 @@ pub enum EventKind {
     Started,
     /// Whole percent. It only goes up.
     Progress(u8),
+    /// Bytes per second. Only downloads send this.
+    Speed(u64),
     Warning(String),
     Finished(Outcome),
 }

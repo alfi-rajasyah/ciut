@@ -13,6 +13,7 @@ means "to shrink" in Indonesian.
 ciut compress photo.jpg                       # saves photo-compressed.jpg
 ciut compress photos/*.jpg -p max --out small # light, balanced, or max
 ciut compress photo.jpg --json                # for scripts
+ciut doctor                                   # checks FFmpeg and yt-dlp
 ```
 
 Ciut never overwrites a file, unless you use `--in-place`.

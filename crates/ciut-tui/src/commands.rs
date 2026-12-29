@@ -1,0 +1,114 @@
+//! The commands that the user finds by typing a part of their name.
+
+use ciut_core::{Language, Preset, Theme};
+
+use crate::{actions::Action, text::Text};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    Run(Action),
+    UsePreset(Preset),
+    SelectAll,
+    Unselect,
+    ShowSelected,
+    Open,
+    ToggleHidden,
+    CancelAll,
+    ClearFinished,
+    SaveHere,
+    SaveBeside,
+    Doctor,
+    UseTheme(Theme),
+    UseLanguage(Language),
+    Help,
+    Quit,
+}
+
+impl Command {
+    fn all() -> impl Iterator<Item = Self> {
+        let actions = Action::ALL.into_iter().map(Self::Run);
+        let presets = Preset::ALL.into_iter().map(Self::UsePreset);
+        actions.chain(presets).chain([
+            Self::SelectAll,
+            Self::Unselect,
+            Self::ShowSelected,
+            Self::Open,
+            Self::ToggleHidden,
+            Self::CancelAll,
+            Self::ClearFinished,
+            Self::SaveHere,
+            Self::SaveBeside,
+            Self::Doctor,
+            Self::UseTheme(Theme::Dark),
+            Self::UseTheme(Theme::Light),
+            Self::UseTheme(Theme::NoColor),
+            Self::UseLanguage(Language::English),
+            Self::UseLanguage(Language::Indonesian),
+            Self::Help,
+            Self::Quit,
+        ])
+    }
+
+    /// The commands whose name contains every typed word.
+    pub fn find(query: &str, text: &Text) -> Vec<Self> {
+        let query = query.to_lowercase();
+        Self::all()
+            .filter(|command| {
+                let name = command.name(text).to_lowercase();
+                query.split_whitespace().all(|word| name.contains(word))
+            })
+            .collect()
+    }
+
+    pub fn name(self, text: &Text) -> String {
+        match self {
+            Self::Run(action) => action.name(text).into(),
+            Self::UsePreset(preset) => {
+                let name = text.presets[preset as usize];
+                format!("{}: {name}", text.command_use_preset)
+            }
+            Self::SelectAll => text.command_select_all.into(),
+            Self::Unselect => text.command_unselect.into(),
+            Self::ShowSelected => text.command_show_selected.into(),
+            Self::Open => text.command_open.into(),
+            Self::ToggleHidden => text.command_hidden.into(),
+            Self::CancelAll => text.command_cancel_all.into(),
+            Self::ClearFinished => text.command_clear.into(),
+            Self::SaveHere => text.command_save_here.into(),
+            Self::SaveBeside => text.command_save_beside.into(),
+            Self::Doctor => text.command_doctor.into(),
+            Self::UseTheme(theme) => {
+                let name = match theme {
+                    Theme::Dark => text.theme_dark,
+                    Theme::Light => text.theme_light,
+                    Theme::NoColor => text.theme_no_color,
+                };
+                format!("{}: {name}", text.command_theme)
+            }
+            // In both languages, so a user who cannot read the current one finds it.
+            Self::UseLanguage(Language::English) => "Language / Bahasa: English".into(),
+            Self::UseLanguage(Language::Indonesian) => "Language / Bahasa: Indonesia".into(),
+            Self::Help => text.help_title.into(),
+            Self::Quit => text.command_quit.into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::{ENGLISH, INDONESIAN};
+
+    #[test]
+    fn finds_by_any_part_of_the_name() {
+        assert_eq!(
+            Command::find("LIGHT theme", &ENGLISH),
+            [Command::UseTheme(Theme::Light)]
+        );
+        let bahasa = Command::find("bahasa indo", &ENGLISH);
+        assert_eq!(bahasa, [Command::UseLanguage(Language::Indonesian)]);
+        assert_eq!(Command::find("kompres", &INDONESIAN).len(), 1);
+        assert_eq!(Command::find("", &ENGLISH).len(), Command::all().count());
+        assert!(Command::find("nothing like this", &ENGLISH).is_empty());
+    }
+}

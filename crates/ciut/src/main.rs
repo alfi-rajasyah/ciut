@@ -1,8 +1,9 @@
 mod compress;
+mod doctor;
 
 use std::{panic, process::ExitCode, sync::Arc, thread};
 
-use ciut_core::{Config, Log, LogValue};
+use ciut_core::{Config, ConfigError, Log, LogValue};
 use clap::{Parser, Subcommand};
 
 /// Exit codes for scripts. clap uses 2 for invalid arguments too.
@@ -27,18 +28,13 @@ struct Cli {
 enum Command {
     /// Make files smaller. Supports JPG, PNG, WebP, and AVIF.
     Compress(compress::Args),
+    /// Check the optional programs, or create a report for a bug.
+    Doctor(doctor::Args),
 }
 
 fn main() -> ExitCode {
     // The Windows shells do not expand patterns such as *.jpg.
     let cli = Cli::parse_from(wild::args_os());
-    let config = match Config::load() {
-        Ok(config) => config,
-        Err(error) => {
-            eprintln!("ciut: {error}");
-            return ExitCode::from(exit::INVALID_ARGUMENTS);
-        }
-    };
     let log = Arc::new(Log::open());
     log_panics(Arc::clone(&log));
     log.event(
@@ -50,16 +46,26 @@ fn main() -> ExitCode {
         ],
     );
 
-    match cli.command {
-        Some(Command::Compress(args)) => compress::run(args, &config, &log),
-        None => match ciut_tui::run(&config) {
+    run(cli.command, log).unwrap_or_else(|error| {
+        eprintln!("ciut: {error}");
+        ExitCode::from(exit::INVALID_ARGUMENTS)
+    })
+}
+
+fn run(command: Option<Command>, log: Arc<Log>) -> Result<ExitCode, ConfigError> {
+    let config = Config::load();
+    Ok(match command {
+        Some(Command::Compress(args)) => compress::run(args, &config?, &log),
+        // Must work with an invalid configuration, to help with exactly that.
+        Some(Command::Doctor(args)) => doctor::run(args, &config, &log),
+        None => match ciut_tui::run(config?, log) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("ciut: {error}");
                 ExitCode::from(exit::FAILED)
             }
         },
-    }
+    })
 }
 
 /// Logs every panic. A panic in a job becomes an error of that job, so its message would only

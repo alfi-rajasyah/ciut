@@ -6,6 +6,8 @@
 
 mod compress;
 mod config;
+mod doctor;
+pub mod download;
 mod error;
 mod file_kind;
 pub mod image;
@@ -15,11 +17,13 @@ mod mode;
 mod output;
 mod paths;
 mod preset;
+mod process;
 mod queue;
 mod size;
 
 pub use compress::compress;
 pub use config::{Config, ConfigError, Language, Theme};
+pub use doctor::{Tool, ToolCheck, ToolState, check_tools};
 pub use error::{Error, Result};
 pub use file_kind::FileKind;
 pub use job::{CancelToken, Context, Job, Outcome, Report, Task};

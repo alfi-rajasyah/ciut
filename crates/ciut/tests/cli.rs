@@ -292,3 +292,27 @@ fn log_has_no_file_names() {
     assert!(log.contains("result=failed error=io"));
     assert!(!log.contains("secret"), "{log}");
 }
+
+#[test]
+fn doctor_works_with_an_invalid_configuration() {
+    let sandbox = Sandbox::new();
+    sandbox.write(sandbox.config_file(), b"typo = 1");
+    let output = sandbox.ciut(&["doctor", "--json"]);
+    assert_eq!(code(&output), 0);
+    let result = json(&output);
+    assert_eq!(result["config_valid"], false);
+    assert_eq!(result["tools"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn report_has_errors_but_no_names() {
+    let sandbox = Sandbox::new();
+    sandbox.ciut(&["compress", "secret.jpg"]);
+    let output = sandbox.ciut(&["doctor", "--report"]);
+    assert_eq!(code(&output), 0);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("result=failed error=io"), "{text}");
+    assert!(!text.contains("secret"), "{text}");
+    // Without a terminal, nothing is saved.
+    assert_eq!(fs::read_dir(sandbox.0.path()).unwrap().count(), 1);
+}
