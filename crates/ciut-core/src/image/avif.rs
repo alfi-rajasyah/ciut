@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use av1oxide::avif::{AvifDecodeConfig, AvifPrepared};
 use image::DynamicImage;
 use ravif::{Encoder, Img, MatrixCoefficients, PixelRange};
@@ -347,4 +349,155 @@ fn full_box(kind: &[u8; 4], version: u8, parts: &[&[u8]]) -> Vec<u8> {
         .chain(parts.iter().copied())
         .collect();
     make_box(kind, &parts)
+}
+
+/// Overwrites metadata without a change to the pixels. The file keeps its size, because it stores
+/// the position of every part.
+pub(super) fn strip(data: &[u8]) -> Result<Vec<u8>> {
+    let unreadable = || Error::InvalidInput("the AVIF data cannot be read".into());
+    let mut file = data.to_vec();
+    for part in boxes(data, 0..data.len()) {
+        match &part.kind {
+            b"meta" => {
+                for (range, kind) in metadata_items(data, part.content).ok_or_else(unreadable)? {
+                    let content = file.get_mut(range).ok_or_else(unreadable)?;
+                    let (empty, filler): (&[u8], u8) = if kind == *b"Exif" {
+                        (b"\0\0\0\0MM\0*\0\0\0\x08\0\0\0\0\0\0", 0)
+                    } else {
+                        (b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>", b' ')
+                    };
+                    content.fill(filler);
+                    if let Some(start) = content.get_mut(..empty.len()) {
+                        start.copy_from_slice(empty);
+                    }
+                }
+            }
+            // Data of a single program, such as edit history.
+            b"uuid" => {
+                file[part.start + 4..part.start + 8].copy_from_slice(b"free");
+                file[part.content].fill(0);
+            }
+            _ => {}
+        }
+    }
+    Ok(file)
+}
+
+struct Part {
+    start: usize,
+    kind: [u8; 4],
+    content: Range<usize>,
+}
+
+/// The boxes in a part of the file. Stops at the first one that is not complete.
+fn boxes(data: &[u8], range: Range<usize>) -> impl Iterator<Item = Part> {
+    let mut start = range.start;
+    std::iter::from_fn(move || {
+        let rest = data.get(start..range.end)?;
+        let short = u32::from_be_bytes(*rest.first_chunk()?);
+        let kind = *rest.get(4..)?.first_chunk()?;
+        let (header, length) = match short {
+            0 => (8, rest.len()),
+            1 => {
+                let length = u64::from_be_bytes(*rest.get(8..)?.first_chunk()?);
+                (16, usize::try_from(length).ok()?)
+            }
+            length => (8, length as usize),
+        };
+        if length < header || length > rest.len() {
+            return None;
+        }
+        let part = Part {
+            start,
+            kind,
+            content: start + header..start + length,
+        };
+        start += length;
+        Some(part)
+    })
+}
+
+/// Where the EXIF and XMP items are, from the content of the `meta` box.
+fn metadata_items(data: &[u8], meta: Range<usize>) -> Option<Vec<(Range<usize>, [u8; 4])>> {
+    // After the version and flags.
+    let inside = meta.start + 4..meta.end;
+    let find = |kind: &[u8; 4]| {
+        boxes(data, inside.clone())
+            .find(|part| part.kind == *kind)
+            .map(|part| part.content)
+    };
+
+    let mut kinds = Vec::new();
+    let infos = find(b"iinf")?;
+    let count_size = if data.get(infos.start)? == &0 { 2 } else { 4 };
+    for info in boxes(data, infos.start + 4 + count_size..infos.end) {
+        let mut fields = Fields(data.get(info.content)?);
+        let version = fields.number(1)?;
+        fields.number(3)?;
+        let id = fields.number(if version >= 3 { 4 } else { 2 })?;
+        fields.number(2)?;
+        let kind = *fields.0.first_chunk::<4>()?;
+        if [*b"Exif", *b"mime"].contains(&kind) {
+            kinds.push((id, kind));
+        }
+    }
+    if kinds.is_empty() {
+        return Some(Vec::new());
+    }
+
+    let mut fields = Fields(data.get(find(b"iloc")?)?);
+    let version = fields.number(1)?;
+    fields.number(3)?;
+    let sizes = fields.number(2)? as usize;
+    let size = |shift: usize| (sizes >> shift) & 15;
+    let (offset_size, length_size, base_size) = (size(12), size(8), size(4));
+    let index_size = if version > 0 { size(0) } else { 0 };
+    let id_size = if version >= 2 { 4 } else { 2 };
+    let mut found = Vec::new();
+    for _ in 0..fields.number(id_size)? {
+        let id = fields.number(id_size)?;
+        let method = if version > 0 {
+            fields.number(2)? & 15
+        } else {
+            0
+        };
+        fields.number(2)?;
+        let base = fields.number(base_size)?;
+        for _ in 0..fields.number(2)? {
+            fields.number(index_size)?;
+            let start = base.checked_add(fields.number(offset_size)?)?;
+            let length = fields.number(length_size)?;
+            let Some((_, kind)) = kinds.iter().find(|(known, _)| *known == id) else {
+                continue;
+            };
+            let origin = match method {
+                0 => 0,
+                1 => find(b"idat")?.start as u64,
+                _ => return None,
+            };
+            let start = usize::try_from(start.checked_add(origin)?).ok()?;
+            let end = start.checked_add(usize::try_from(length).ok()?)?;
+            if length == 0 || end > data.len() {
+                return None;
+            }
+            found.push((start..end, *kind));
+        }
+    }
+    // Every item must be found, or some metadata would stay.
+    (found.len() >= kinds.len()).then_some(found)
+}
+
+struct Fields<'a>(&'a [u8]);
+
+impl Fields<'_> {
+    /// Reads a number of `size` bytes, from 0 to 8.
+    fn number(&mut self, size: usize) -> Option<u64> {
+        let (bytes, rest) = self.0.split_at_checked(size)?;
+        self.0 = rest;
+        Some(
+            bytes
+                .iter()
+                .fold(0, |number, byte| (number << 8) | u64::from(*byte)),
+        )
+    }
 }

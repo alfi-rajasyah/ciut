@@ -12,7 +12,7 @@ use std::{
 use av1oxide_image::AvifDecoder;
 use ciut_core::{
     Destination, Error, Event, EventKind, Job, Mode, Outcome, Preset, Queue, Task, compress,
-    image::Compress,
+    image::{Compress, Crop, Edit, Format, Resize, Rotate},
 };
 use image::{
     DynamicImage, ImageDecoder, ImageReader,
@@ -292,6 +292,198 @@ fn offers_compression_only_for_supported_extensions() {
     }
     for name in ["a.bmp", "a.tif", "a.tiff", "a.txt", "a"] {
         assert!(matches!(job(name), Err(Error::Unsupported)), "{name}");
+    }
+}
+
+/// The picture as a viewer shows it.
+fn upright(opened: Opened) -> DynamicImage {
+    let mut image = opened.image;
+    image.apply_orientation(opened.orientation);
+    image
+}
+
+/// Everything about `path` in one buffer, to search for text that must be gone.
+fn contains(path: &Path, text: &[u8]) -> bool {
+    let data = fs::read(path).unwrap();
+    data.windows(text.len()).any(|part| part == text)
+}
+
+#[test]
+fn converts_every_image_to_every_format() {
+    let folder = TempDir::new().unwrap();
+    for input in files(&["jpg", "png", "webp", "avif", "bmp", "tif"]) {
+        let name = input.file_name().unwrap().to_str().unwrap();
+        let before = open(&input);
+        let icc = before.icc.clone();
+        let before = upright(before);
+        for format in Format::ALL {
+            let edit = Edit {
+                format: Some(format),
+                ..Edit::default()
+            };
+            if name == "hdr.avif" && format != Format::Avif {
+                assert_eq!(error(edit, &input).code(), "invalid_options");
+                continue;
+            }
+            let output = result(edit, &input, &folder);
+            let label = format!("{name} to {}", format.extension());
+            assert_eq!(output.extension().unwrap(), format.extension());
+            let after = open(&output);
+            assert_eq!(after.orientation, Orientation::NoTransforms, "{label}");
+            if name == "cmyk-profile.jpg" && format != Format::Jpeg {
+                // The reference does not use the color profile. Another test checks the colors.
+                assert_eq!(after.image.width(), before.width(), "{label}");
+                assert!(after.icc.is_none(), "{label}");
+                continue;
+            }
+            if format != Format::Jpeg {
+                assert_eq!(
+                    before.color().has_alpha(),
+                    after.image.color().has_alpha(),
+                    "{label}"
+                );
+            } else if before.color().has_alpha() {
+                let mut white = image::RgbaImage::from_pixel(
+                    before.width(),
+                    before.height(),
+                    image::Rgba([255; 4]),
+                );
+                image::imageops::overlay(&mut white, &before.to_rgba8(), 0, 0);
+                let flat = DynamicImage::ImageRgba8(white);
+                assert!(difference(&flat, &after.image) < 6.0, "{label}");
+                continue;
+            }
+            let difference = difference(&before, &after.image);
+            assert!(difference < 6.0, "{label}: {difference}");
+            if icc.is_some() {
+                assert!(icc == after.icc, "{label}");
+            }
+            if name == "profile-p3.avif" {
+                // This file has numbers for its colors instead of a profile.
+                assert!(after.icc.is_some() || format == Format::Avif, "{label}");
+            }
+        }
+    }
+}
+
+#[test]
+fn removes_metadata_but_keeps_the_pixels_the_orientation_and_the_profile() {
+    let folder = TempDir::new().unwrap();
+    let edit = Edit {
+        strip_metadata: true,
+        ..Edit::default()
+    };
+    for input in files(&["jpg", "png", "webp", "avif"]) {
+        let name = input.display();
+        let output = result(edit, &input, &folder);
+        let (before, after) = (open(&input), open(&output));
+        assert!(before.image == after.image, "{name}");
+        assert_eq!(before.orientation, after.orientation, "{name}");
+        assert!(before.icc == after.icc, "{name}");
+        // The test files with metadata have these words in it.
+        for word in [&b"private"[..], b"Camera", b"GPSL", b"exif:GPS"] {
+            assert!(!contains(&output, word), "{name}");
+        }
+    }
+    for name in ["gps.jpg", "gps.png", "gps.webp", "gps.avif"] {
+        assert!(contains(&corpus(name), b"Camera"), "{name}");
+        // Also if the pixels change.
+        for format in Format::ALL {
+            let edit = Edit {
+                resize: Some(Resize::Percent(50.0)),
+                format: Some(format),
+                ..edit
+            };
+            let output = result(edit, &corpus(name), &folder);
+            let after = open(&output);
+            assert!(after.exif.is_none() && after.xmp.is_none(), "{name}");
+            assert!(!contains(&output, b"Camera"), "{name}");
+        }
+    }
+}
+
+#[test]
+fn keeps_metadata_when_the_pixels_change() {
+    let folder = TempDir::new().unwrap();
+    for name in ["gps.jpg", "gps.png", "gps.webp", "gps.avif"] {
+        for format in Format::ALL {
+            let edit = Edit {
+                crop: Some(Crop::Ratio(1, 1)),
+                format: Some(format),
+                ..Edit::default()
+            };
+            let after = open(&result(edit, &corpus(name), &folder));
+            let label = format!("{name} to {}", format.extension());
+            let camera = |exif: &Vec<u8>| exif.windows(6).any(|part| part == b"Camera");
+            assert!(after.exif.as_ref().is_some_and(camera), "{label}");
+            assert_eq!(
+                after.xmp.is_some(),
+                open(&corpus(name)).xmp.is_some(),
+                "{label}"
+            );
+            assert_eq!(after.orientation, Orientation::NoTransforms, "{label}");
+        }
+    }
+}
+
+#[test]
+fn rotates_crops_and_resizes_what_the_user_sees() {
+    let folder = TempDir::new().unwrap();
+    // The file is 160x120, but a viewer turns it.
+    let input = corpus("orientation-6.jpg");
+    let mut expected = upright(open(&input));
+    assert_eq!((expected.width(), expected.height()), (120, 160));
+
+    let edit = Edit {
+        rotate: Some(Rotate::Right),
+        ..Edit::default()
+    };
+    let rotated = result(edit, &input, &folder);
+    assert_eq!(rotated.file_stem().unwrap(), "orientation-6-rotated");
+    expected = expected.rotate90();
+    assert!(difference(&expected, &open(&rotated).image) < 6.0);
+
+    let edit = Edit {
+        crop: Some(Crop::Area {
+            x: 20,
+            y: 10,
+            width: 100,
+            height: 50,
+        }),
+        ..edit
+    };
+    let cropped = result(edit, &input, &folder);
+    assert_eq!(cropped.file_stem().unwrap(), "orientation-6-edited");
+    expected = expected.crop_imm(20, 10, 100, 50);
+    assert!(difference(&expected, &open(&cropped).image) < 6.0);
+
+    let edit = Edit {
+        resize: Some(Resize::Width(40)),
+        ..edit
+    };
+    let resized = open(&result(edit, &input, &folder)).image;
+    assert_eq!((resized.width(), resized.height()), (40, 20));
+
+    let edit = Edit {
+        crop: Some(Crop::Size(161, 10)),
+        ..edit
+    };
+    assert_eq!(error(edit, &input).code(), "invalid_options");
+}
+
+#[test]
+fn edits_every_kind_of_pixels() {
+    let folder = TempDir::new().unwrap();
+    for input in files(&["jpg", "png", "webp", "avif", "bmp", "tif"]) {
+        let edit = Edit {
+            rotate: Some(Rotate::Left),
+            resize: Some(Resize::Exact(33, 21)),
+            ..Edit::default()
+        };
+        let output = result(edit, &input, &folder);
+        let image = open(&output).image;
+        let name = input.display();
+        assert_eq!((image.width(), image.height()), (33, 21), "{name}");
     }
 }
 

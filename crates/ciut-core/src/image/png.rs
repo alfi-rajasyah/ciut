@@ -4,6 +4,7 @@ use oxipng::{BitDepth, ColorType, Options, PngError, RawImage, StripChunks};
 use super::{
     Quality,
     picture::{MAX_DECODED_BYTES, Picture, Pixels, invalid, reader, too_large},
+    strip,
 };
 use crate::{Error, Result};
 
@@ -14,6 +15,9 @@ const PORTABLE_CHUNKS: [&[u8; 4]; 12] = [
     b"cICP", b"iCCP", b"sRGB", b"gAMA", b"cHRM", b"pHYs", b"eXIf", b"tEXt", b"zTXt", b"iTXt",
     b"tIME", b"caBX",
 ];
+
+/// Chunks that say what the colors mean.
+pub(super) const COLOR_CHUNKS: [&[u8; 4]; 5] = [b"cICP", b"iCCP", b"sRGB", b"gAMA", b"cHRM"];
 
 /// Mean squared error (0 to 65025) of the color samples, about 36 dB. The noise of dithering is
 /// hard to see below this.
@@ -58,7 +62,12 @@ pub(super) fn decode(data: &[u8]) -> Result<Picture> {
         .filter(|(kind, _)| PORTABLE_CHUNKS.contains(&kind))
         .map(|(kind, content)| (kind, content.to_vec()))
         .collect();
+    // Color primaries, transfer function, matrix, and range.
+    let cicp = chunks(data)
+        .find(|(kind, _)| kind == b"cICP")
+        .and_then(|(_, content)| Some((u16::from(*content.first()?), u16::from(*content.get(1)?))));
     Ok(Picture {
+        cicp,
         png: Some(portable),
         from_lossless: true,
         ..picture
@@ -70,15 +79,77 @@ pub(super) fn encode(picture: &Picture, quality: Quality) -> Result<Vec<u8>> {
     let image = match (&picture.pixels, quality) {
         (Pixels::Cmyk { .. }, _) => return Err(Error::Unsupported),
         (Pixels::Plain(image), Quality::Lossless) => full_color(image),
+        // A palette has colors, so the profile of a gray image would not fit.
+        (Pixels::Plain(image), _) if !image.color().has_color() && picture.icc.is_some() => {
+            full_color(image)
+        }
         (Pixels::Plain(image), Quality::Lossy(quality)) => palette(image, colors(quality)),
     };
     let mut image = image.map_err(|_| failed())?;
-    for (kind, content) in picture.png.iter().flatten() {
-        image.add_png_chunk(*kind, content.clone());
+    if let Some(chunks) = &picture.png {
+        for (kind, content) in chunks {
+            image.add_png_chunk(*kind, content.clone());
+        }
+    } else {
+        add_metadata(&mut image, picture);
     }
     image
         .create_optimized_png(&options(Effort::Medium))
         .map_err(|_| failed())
+}
+
+/// For a picture that comes from another format.
+fn add_metadata(image: &mut RawImage, picture: &Picture) {
+    if let Some(icc) = &picture.icc {
+        image.add_icc_profile(icc);
+    }
+    if let Some(exif) = &picture.exif {
+        image.add_png_chunk(*b"eXIf", exif.clone());
+    }
+    if let Some(xmp) = &picture.xmp {
+        // Not compressed, no language, and no translated keyword.
+        let text = [&b"XML:com.adobe.xmp\0\0\0\0\0"[..], xmp].concat();
+        image.add_png_chunk(*b"iTXt", text);
+    }
+}
+
+/// Removes metadata without a change to the pixels.
+pub(super) fn strip(data: &[u8]) -> Vec<u8> {
+    /// Everything that changes how the picture looks, also as an animation.
+    const NEEDED: [&[u8; 4]; 15] = [
+        b"tRNS", b"cICP", b"iCCP", b"sRGB", b"gAMA", b"cHRM", b"sBIT", b"pHYs", b"mDCV", b"mDCv",
+        b"cLLI", b"cLLi", b"acTL", b"fcTL", b"fdAT",
+    ];
+    let mut file = SIGNATURE.to_vec();
+    let mut exif = chunks(data)
+        .find(|(kind, _)| kind == b"eXIf")
+        .and_then(|(_, exif)| strip::needed_exif(exif));
+    for (kind, content) in chunks(data) {
+        // Chunks that every reader must understand start with an uppercase letter.
+        let critical = kind[0].is_ascii_uppercase();
+        if !critical && !NEEDED.contains(&&kind) {
+            continue;
+        }
+        if kind == *b"IDAT"
+            && let Some(exif) = exif.take()
+        {
+            push_chunk(&mut file, *b"eXIf", &exif);
+        }
+        push_chunk(&mut file, kind, content);
+        if kind == *b"IEND" {
+            break;
+        }
+    }
+    file
+}
+
+fn push_chunk(file: &mut Vec<u8>, kind: [u8; 4], content: &[u8]) {
+    file.extend((content.len() as u32).to_be_bytes());
+    let start = file.len();
+    file.extend(kind);
+    file.extend(content);
+    let checksum = crc32fast::hash(&file[start..]);
+    file.extend(checksum.to_be_bytes());
 }
 
 fn failed() -> Error {

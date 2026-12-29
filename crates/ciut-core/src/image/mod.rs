@@ -1,15 +1,21 @@
 //! Image engine.
 
 mod avif;
+mod color;
+mod edit;
+mod exif;
+mod input;
 mod jpeg;
 mod picture;
 mod png;
 mod step;
+mod strip;
 mod target;
 mod webp;
 
-use std::{fs, io::Write, path::Path};
+use std::{fs, io::Write, path::Path, str::FromStr, sync::Arc};
 
+pub use edit::{Crop, Edit, Resize, Rotate};
 use picture::Picture;
 
 use crate::{Context, Error, Mode, OutputFile, Preset, Result, Task};
@@ -28,19 +34,15 @@ impl Task for Compress {
         let mut file = cx.create("compressed", format.keep_extension(input))?;
         cx.progress(0.1);
 
-        let mode = self.mode;
-        let result = match mode {
-            Mode::Target {
-                bytes,
-                keep_smallest,
-            } => target::compress(cx, data, format, bytes, keep_smallest)?,
-            _ if format == Format::Png => step::run(cx, move || compress_png(&data, mode))?,
-            _ => {
-                let picture = step::run(cx, move || format.decode(&data))?;
-                cx.progress(0.3);
-                let quality = format.quality(mode, &picture);
-                step::run(cx, move || format.encode(&picture, quality))?
-            }
+        let result = if format == Format::Png {
+            compress_png(cx, data, self.mode)?
+        } else if matches!(self.mode, Mode::Target { bytes, .. } if data.len() as u64 <= bytes) {
+            // The queue sees that this is not smaller and keeps the original.
+            data
+        } else {
+            let picture = step::run(cx, move || format.decode(&data))?;
+            cx.progress(0.3);
+            format.save(cx, Arc::new(picture), self.mode)?
         };
         cx.progress(0.9);
         file.write_all(&result)?;
@@ -48,27 +50,33 @@ impl Task for Compress {
     }
 }
 
-fn compress_png(data: &[u8], mode: Mode) -> Result<Vec<u8>> {
-    let (effort, may_lose_colors) = match mode {
-        Mode::Preset(Preset::Light) => (png::Effort::Low, false),
-        Mode::Preset(Preset::Max) => (png::Effort::High, true),
-        Mode::Preset(Preset::Balanced) => (png::Effort::Medium, true),
-        Mode::Lossless | Mode::Target { .. } => (png::Effort::Medium, false),
+/// Starts from the file and not from its pixels, to keep every chunk and an animation.
+fn compress_png(cx: &Context<'_>, data: Vec<u8>, mode: Mode) -> Result<Vec<u8>> {
+    let effort = match mode {
+        Mode::Preset(Preset::Light) => png::Effort::Low,
+        Mode::Preset(Preset::Max) => png::Effort::High,
+        _ => png::Effort::Medium,
     };
-    let lossless = png::optimize(data, effort)?;
-    if !may_lose_colors || png::is_animated(data) || png::has_palette(data) {
+    let few_colors = png::has_palette(&data);
+    let animated = png::is_animated(&data);
+    let data = Arc::new(data);
+    let file = Arc::clone(&data);
+    let lossless = step::run(cx, move || png::optimize(&file, effort))?;
+    let enough = match mode {
+        Mode::Preset(Preset::Light) | Mode::Lossless => true,
+        Mode::Preset(_) => few_colors || animated,
+        Mode::Target { bytes, .. } => lossless.len() as u64 <= bytes,
+    };
+    if enough {
         return Ok(lossless);
     }
-    let picture = png::decode(data)?;
-    if mode != Mode::Preset(Preset::Max) && !png::fits_palette(&picture) {
-        return Ok(lossless);
+    if let (Mode::Target { keep_smallest, .. }, true) = (mode, animated) {
+        // Decoding would keep only the first frame.
+        return target::smallest_or_error(cx, lossless, keep_smallest);
     }
-    let palette = png::encode(&picture, Quality::Lossy(100))?;
-    Ok(if palette.len() < lossless.len() {
-        palette
-    } else {
-        lossless
-    })
+    let picture = Arc::new(step::run(cx, move || png::decode(&data))?);
+    cx.progress(0.4);
+    Format::Png.save_better(cx, picture, mode, lossless)
 }
 
 /// An image format that Ciut can write.
@@ -92,7 +100,10 @@ impl Format {
 
     /// Guesses the format from the file extension.
     pub fn from_path(path: &Path) -> Option<Self> {
-        let extension = path.extension()?.to_str()?;
+        Self::from_extension(extension_of(path))
+    }
+
+    fn from_extension(extension: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
             .find(|format| format.fits_extension(extension))
@@ -122,6 +133,11 @@ impl Format {
         }
     }
 
+    /// Such as `jpg`, for file names and options.
+    pub fn extension(self) -> &'static str {
+        self.extensions()[0]
+    }
+
     fn fits_extension(self, extension: &str) -> bool {
         self.extensions()
             .iter()
@@ -130,11 +146,12 @@ impl Format {
 
     /// The extension of the input if it fits the format, such as `JPG`, or else the usual one.
     fn keep_extension(self, input: &Path) -> &str {
-        input
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .filter(|current| self.fits_extension(current))
-            .unwrap_or(self.extensions()[0])
+        let current = extension_of(input);
+        if self.fits_extension(current) {
+            current
+        } else {
+            self.extension()
+        }
     }
 
     fn decode(self, data: &[u8]) -> Result<Picture> {
@@ -155,12 +172,77 @@ impl Format {
         }
     }
 
-    fn quality(self, mode: Mode, picture: &Picture) -> Quality {
-        let preset = match mode {
-            Mode::Preset(Preset::Light) if picture.from_lossless => return Quality::Lossless,
-            Mode::Preset(preset) => preset,
-            Mode::Lossless | Mode::Target { .. } => return Quality::Lossless,
+    fn is_lossless_possible(self) -> bool {
+        matches!(self, Self::Png | Self::WebP)
+    }
+
+    /// Encodes the picture as `mode` says. Can be cancelled at any time.
+    fn save(self, cx: &Context<'_>, picture: Arc<Picture>, mode: Mode) -> Result<Vec<u8>> {
+        let lossless = match mode {
+            Mode::Lossless => true,
+            Mode::Preset(preset) => {
+                self == Self::Png
+                    || (preset == Preset::Light
+                        && picture.from_lossless
+                        && self.is_lossless_possible())
+            }
+            Mode::Target { .. } => {
+                self == Self::Png || (picture.from_lossless && self.is_lossless_possible())
+            }
         };
+        if !lossless {
+            return match mode {
+                Mode::Target {
+                    bytes,
+                    keep_smallest,
+                } => target::search(cx, picture, self, bytes, keep_smallest, None),
+                Mode::Preset(preset) => {
+                    let quality = self.quality(preset);
+                    step::run(cx, move || self.encode(&picture, quality))
+                }
+                Mode::Lossless => unreachable!("handled above"),
+            };
+        }
+        let source = Arc::clone(&picture);
+        let result = step::run(cx, move || self.encode(&source, Quality::Lossless))?;
+        self.save_better(cx, picture, mode, result)
+    }
+
+    /// Looks for a smaller result than `lossless` if `mode` allows it.
+    fn save_better(
+        self,
+        cx: &Context<'_>,
+        picture: Arc<Picture>,
+        mode: Mode,
+        lossless: Vec<u8>,
+    ) -> Result<Vec<u8>> {
+        let always = match mode {
+            Mode::Lossless | Mode::Preset(Preset::Light) => return Ok(lossless),
+            Mode::Target {
+                bytes,
+                keep_smallest,
+            } => {
+                if lossless.len() as u64 <= bytes {
+                    return Ok(lossless);
+                }
+                return target::search(cx, picture, self, bytes, keep_smallest, Some(lossless));
+            }
+            Mode::Preset(preset) => preset == Preset::Max,
+        };
+        step::run(cx, move || {
+            if !always && !png::fits_palette(&picture) {
+                return Ok(lossless);
+            }
+            let palette = self.encode(&picture, Quality::Lossy(100))?;
+            Ok(if palette.len() < lossless.len() {
+                palette
+            } else {
+                lossless
+            })
+        })
+    }
+
+    fn quality(self, preset: Preset) -> Quality {
         // Chosen with test photos so that a preset looks the same in every format.
         let [light, balanced, max] = match self {
             Self::Jpeg => [85, 75, 55],
@@ -184,4 +266,58 @@ impl Format {
             Self::Avif => (30, 95),
         }
     }
+}
+
+impl FromStr for Format {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::from_extension(text).ok_or("expected jpg, png, webp, or avif")
+    }
+}
+
+/// An image format that Ciut can read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    Writable(Format),
+    Bmp,
+    Tiff,
+}
+
+impl Source {
+    fn detect(data: &[u8]) -> Option<Self> {
+        if let Some(format) = Format::detect(data) {
+            Some(Self::Writable(format))
+        } else if input::is_bmp(data) {
+            Some(Self::Bmp)
+        } else if input::is_tiff(data) {
+            Some(Self::Tiff)
+        } else {
+            None
+        }
+    }
+
+    fn default_output(self) -> Format {
+        match self {
+            Self::Writable(format) => format,
+            Self::Bmp | Self::Tiff => Format::Png,
+        }
+    }
+
+    fn decode(self, data: &[u8]) -> Result<Picture> {
+        match self {
+            Self::Writable(Format::Png) if png::is_animated(data) => Err(Error::InvalidOptions(
+                "animated images are not supported yet".into(),
+            )),
+            Self::Writable(format) => format.decode(data),
+            Self::Bmp => input::decode_bmp(data),
+            Self::Tiff => input::decode_tiff(data),
+        }
+    }
+}
+
+fn extension_of(path: &Path) -> &str {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
 }

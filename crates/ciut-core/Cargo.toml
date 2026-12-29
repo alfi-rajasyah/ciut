@@ -12,9 +12,13 @@ publish.workspace = true
 # Exact pin: a young crate, checked against libavif with the test files.
 av1oxide = "=0.6.2"
 bytemuck = "1.25.2"
+crc32fast = "1.5.6"
+fast_image_resize = { version = "6.2.0", features = ["image"] }
 humantime = "2.4.0"
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25.10", default-features = false, features = ["bmp", "jpeg", "png", "tiff", "webp"] }
 jpeg-encoder = "0.7.1"
+# The version that the image crate uses.
+moxcms = "0.8.2"
 # Not the C library: its symbols clash with the libjpeg in qpdf.
 mozjpeg-rs = "0.10.0"
 oxipng = { version = "10.2.1", default-features = false, features = ["parallel"] }
@@ -27,6 +31,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tempfile = "3.27.0"
 thiserror = "2.0.27"
+tiff = "0.11.3"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
 toml_edit = { version = "0.25.22", default-features = false, features = ["parse", "display"] }
 url = "2.5.9"
@@ -35,7 +40,6 @@ zune-jpeg = "0.5.19"
 
 [dev-dependencies]
 av1oxide-image = "0.2.1"
-image = { version = "0.25.10", default-features = false, features = ["bmp", "tiff"] }
 
 [lints]
 workspace = true
