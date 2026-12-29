@@ -5,7 +5,7 @@ mod color;
 mod edit;
 mod exif;
 mod input;
-mod jpeg;
+pub(crate) mod jpeg;
 mod picture;
 mod png;
 mod step;
