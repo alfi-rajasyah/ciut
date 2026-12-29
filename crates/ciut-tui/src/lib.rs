@@ -156,6 +156,12 @@ mod tests {
         folder
     }
 
+    /// The part of a long path that stays visible. The temporary folder of macOS has one.
+    fn end_of_name(folder: &Path) -> String {
+        let name = folder.file_name().unwrap().to_string_lossy();
+        format!("{name} ")
+    }
+
     fn start(folder: &Path) -> TestApp {
         let app = TestApp::new(80, 24);
         let setup = Setup {
@@ -221,7 +227,8 @@ mod tests {
         shows(&app, &["Download only content that you are allowed"]);
         app.press("enter");
         wait_for(&app, "A walk");
-        shows(&app, &["4:05", "< 1080p, about 50.0 MB >", "Saves to /"]);
+        shows(&app, &["4:05", "< 1080p, about 50.0 MB >", "Saves to "]);
+        shows(&app, &[&end_of_name(folder.path())]);
         app.press("down");
         app.press("down");
         app.press("right");
@@ -454,7 +461,7 @@ mod tests {
         app.press("/");
         app.type_text("simpan folder ini");
         app.press("enter");
-        shows(&app, &["Hasil ke /"]);
+        shows(&app, &["Hasil ke ", &end_of_name(folder.path())]);
         app.press("/");
         app.type_text("kompres");
         app.press("enter");
