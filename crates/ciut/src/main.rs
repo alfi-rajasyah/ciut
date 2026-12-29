@@ -28,7 +28,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Make files smaller. Supports JPG, PNG, WebP, and AVIF.
+    /// Make images, videos, and audio files smaller.
     Compress(compress::Args),
     /// Save video or audio from a web page. Uses your yt-dlp and FFmpeg.
     Download(download::Args),

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crate::{Destination, Error, FileKind, Job, Mode, Result, image};
+use crate::{Destination, Error, FileKind, Job, Mode, Result, av, image};
 
 /// Creates the compress job that fits the type of `input`.
 ///
@@ -10,6 +10,13 @@ pub fn compress(input: PathBuf, mode: impl Into<Mode>, destination: Destination)
     let task = match FileKind::from_path(&input) {
         Some(FileKind::Image) if image::Format::from_path(&input).is_some() => {
             image::Compress { mode }
+        }
+        Some(FileKind::Video) => {
+            return av::CompressVideo { mode, codec: None }.job(input, destination);
+        }
+        Some(FileKind::Audio) => {
+            let bitrate = None;
+            return av::CompressAudio { mode, bitrate }.job(input, destination);
         }
         _ => return Err(Error::Unsupported),
     };

@@ -15,6 +15,9 @@ pub enum Error {
     Cancelled,
     #[error("{} is not installed. To install it: {}", .0.name(), .0.install_hint())]
     EngineMissing(Tool),
+    /// The program is installed, but without this part.
+    #[error("this FFmpeg cannot write {0}, install a full version of FFmpeg")]
+    EncoderMissing(&'static str),
     #[error("this file type is not supported")]
     Unsupported,
     #[error("the file is damaged or not valid: {0}")]
@@ -46,6 +49,7 @@ impl Error {
         match self {
             Self::Cancelled => "cancelled",
             Self::EngineMissing(_) => "engine_missing",
+            Self::EncoderMissing(_) => "encoder_missing",
             Self::Unsupported => "unsupported",
             Self::InvalidInput(_) => "invalid_input",
             Self::NotAFile => "not_a_file",
