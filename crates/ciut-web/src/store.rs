@@ -659,6 +659,8 @@ impl Drop for Incoming {
 
 #[cfg(test)]
 mod tests {
+    use ciut_core::compress;
+
     use super::*;
 
     #[test]
@@ -689,9 +691,12 @@ mod tests {
         }
         // Only a queue can create the identifier of a job.
         let queue = Queue::new(std::num::NonZeroUsize::MIN, |_| {});
-        let job = Action::CompressLossless
-            .job("/tmp/missing.png".into(), Destination::BesideInput)
-            .unwrap();
+        let job = compress(
+            "/tmp/missing.png".into(),
+            Preset::default(),
+            Destination::BesideInput,
+        )
+        .unwrap();
         let job = Job {
             queued: queue.submit(job),
             file: 2,
