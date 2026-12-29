@@ -70,6 +70,16 @@ impl OutputFile {
         Ok(fs::metadata(&self.temp)?.len())
     }
 
+    /// Moves the content of `path` here.
+    pub(crate) fn take(&mut self, path: &Path) -> io::Result<()> {
+        if fs::rename(path, &self.temp).is_ok() {
+            return Ok(());
+        }
+        // Some versions of Windows cannot replace a file that is open.
+        io::copy(&mut File::open(path)?, &mut self.file)?;
+        fs::remove_file(path)
+    }
+
     fn commit(self) -> Result<Output> {
         let Self {
             file,
@@ -208,6 +218,16 @@ impl Plan {
             place,
             mode: shared_mode(inputs)?,
         })
+    }
+
+    pub(crate) fn folder(&self) -> &Path {
+        match &self.place {
+            Place::Folder(folder) => folder,
+            Place::File(path) | Place::Replace(path) => match path.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => parent,
+                _ => Path::new("."),
+            },
+        }
     }
 
     pub(crate) fn create(
