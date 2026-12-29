@@ -334,6 +334,7 @@ fn download_checks_its_options_first() {
         &[url, "-o", "video.mkv", "--format", "mp4"],
         &[url, "-o", "video.mp4", "--subs", "en"],
         &[url, "--items", "3-1"],
+        &[url, "--compress=tiny"],
     ] {
         let args = [&["download"], args].concat();
         assert_eq!(code(&sandbox.ciut(&args)), 2, "{args:?}");

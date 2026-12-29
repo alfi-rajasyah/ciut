@@ -15,6 +15,7 @@ ciut compress photos/*.jpg -p max --out small # light, balanced, or max
 ciut compress photo.jpg --json                # for scripts
 ciut download URL --info                      # shows what is available
 ciut download URL --quality 1080p             # or --audio-only
+ciut download URL --compress                  # saves only the smaller file
 ciut doctor                                   # checks FFmpeg and yt-dlp
 ```
 
