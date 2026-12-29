@@ -13,7 +13,7 @@ use crate::{
     browser::{self, Browser, Entry, File},
     commands::Command,
     download::{Dialog, LookUp, Request, Step},
-    jobs::Jobs,
+    jobs::{Item, Jobs},
     line_edit::{LineEdit, is_plain},
     params::{self, Params},
     paths,
@@ -36,7 +36,7 @@ pub enum Focus {
     Queue,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Question {
     ReplaceOriginals(Action, Run),
     Quit,
@@ -53,6 +53,8 @@ pub enum Overlay {
     Doctor(Option<Vec<ToolCheck>>),
     Download(Dialog),
     Params(Params),
+    /// For the current job of the queue.
+    Password(LineEdit),
 }
 
 #[derive(Default)]
@@ -194,7 +196,7 @@ impl Model {
         match &mut self.overlay {
             Some(Overlay::Help | Overlay::Details | Overlay::Doctor(_)) => self.overlay = None,
             Some(Overlay::Confirm(question)) => {
-                let question = *question;
+                let question = question.clone();
                 match key.code {
                     KeyCode::Char('y' | 'Y') => {
                         self.overlay = None;
@@ -239,6 +241,14 @@ impl Model {
                 Step::LookUp(url) => self.start_lookup(url),
                 Step::Submit(downloads) => self.start_downloads(downloads),
             },
+            Some(Overlay::Password(line)) => match key.code {
+                KeyCode::Escape => self.overlay = None,
+                KeyCode::Enter if !line.text().is_empty() => {
+                    self.jobs.use_password(line.text());
+                    self.overlay = None;
+                }
+                _ => line.key(key),
+            },
             Some(Overlay::Params(params)) => match params.key(key, self.text) {
                 params::Step::Stay => {}
                 params::Step::Close => self.overlay = None,
@@ -254,7 +264,7 @@ impl Model {
     pub fn paste(&mut self, text: &str) {
         self.notice = None;
         match &mut self.overlay {
-            Some(Overlay::OpenPath(line)) => line.insert(text),
+            Some(Overlay::OpenPath(line) | Overlay::Password(line)) => line.insert(text),
             Some(Overlay::Find(find)) => find.query.insert(text),
             Some(Overlay::Download(dialog)) => dialog.paste(text),
             Some(Overlay::Params(params)) => params.paste(text),
@@ -329,7 +339,7 @@ impl Model {
                     _ => {}
                 },
                 Focus::Queue => match key.code {
-                    KeyCode::Char('r') => self.jobs.retry_current(),
+                    KeyCode::Char('r') => self.retry(),
                     KeyCode::Char('x') | KeyCode::Delete => self.jobs.cancel_current(),
                     KeyCode::Enter if self.jobs.current().is_some() => {
                         self.overlay = Some(Overlay::Details);
@@ -561,15 +571,20 @@ impl Model {
 
     fn run(&mut self, action: Action, run: Run) {
         let files = self.targets();
-        for file in &files {
-            self.jobs
-                .run(action, file.name(), run.job(file, &self.options));
-        }
+        self.jobs.run(action, &run, &files, &self.options);
         self.selection.clear();
         self.shows_selection = false;
         // The next run must not replace files because of an old choice.
         self.options.in_place = false;
         self.focus = Focus::Queue;
+    }
+
+    fn retry(&mut self) {
+        if self.jobs.current().is_some_and(Item::needs_password) {
+            self.overlay = Some(Overlay::Password(LineEdit::default()));
+        } else {
+            self.jobs.retry_current();
+        }
     }
 
     fn open_parent(&mut self) {

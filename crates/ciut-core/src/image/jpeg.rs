@@ -88,7 +88,10 @@ impl Extras {
 }
 
 /// Removes metadata without a change to the pixels.
-pub(super) fn strip(data: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn strip(data: &[u8]) -> Result<Vec<u8>> {
+    if !data.starts_with(SIGNATURE) {
+        return Err(incomplete());
+    }
     let mut file = data[..2].to_vec();
     let mut orientation = None;
     let mut segments = Segments { rest: &data[2..] };

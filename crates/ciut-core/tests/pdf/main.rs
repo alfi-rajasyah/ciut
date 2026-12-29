@@ -1,6 +1,9 @@
 //! Tests of the PDF engine. All files are made here, so no document is needed.
 
 mod compress;
+mod metadata;
+mod pages;
+mod protect;
 
 use std::{
     fs,
@@ -82,6 +85,8 @@ struct Builder {
     pages: Vec<String>,
     /// More entries of the catalog.
     catalog: String,
+    /// More entries of the trailer.
+    trailer: String,
 }
 
 impl Builder {
@@ -92,6 +97,7 @@ impl Builder {
             objects: vec![Vec::new(), Vec::new()],
             pages: Vec::new(),
             catalog: String::new(),
+            trailer: String::new(),
         }
     }
 
@@ -139,7 +145,11 @@ impl Builder {
         let size = self.objects.len() + 1;
         file.extend(table.bytes());
         file.extend(
-            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n").bytes(),
+            format!(
+                "trailer\n<< /Size {size} /Root 1 0 R {} >>\nstartxref\n{start}\n%%EOF\n",
+                self.trailer
+            )
+            .bytes(),
         );
         let path = self.folder.path().join("input.pdf");
         fs::write(&path, file).unwrap();
