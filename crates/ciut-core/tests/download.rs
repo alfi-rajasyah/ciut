@@ -14,10 +14,10 @@ use std::{
 };
 
 use ciut_core::{
-    CancelToken, Destination, Error, EventKind, Outcome, Queue,
+    CancelToken, Context, Destination, Error, EventKind, Job, Outcome, OutputFile, Queue, Task,
     download::{
-        AudioFormat, Container, Download, DownloadError, DownloadUrl, Format, Found, Source,
-        inspect,
+        AudioFormat, Container, Download, DownloadError, DownloadUrl, Format, Found, Placement,
+        Source, Subtitles, inspect,
     },
 };
 
@@ -203,11 +203,18 @@ fn video(container: Container, resolution: u32) -> Format {
 
 /// Runs a download, and cancels it at `stop_at` percent.
 fn download(download: Download, folder: &Path, stop_at: u8) -> (Outcome, Vec<EventKind>) {
+    run(
+        download.job(Destination::Folder(folder.into())).unwrap(),
+        stop_at,
+    )
+}
+
+fn run(job: Job, stop_at: u8) -> (Outcome, Vec<EventKind>) {
     let (sender, receiver) = channel();
     let queue = Queue::new(NonZeroUsize::MIN, move |event| {
         let _ = sender.send(event);
     });
-    queue.submit(download.job(Destination::Folder(folder.into())).unwrap());
+    queue.submit(job);
     let mut events = Vec::new();
     for event in receiver {
         match event.kind {
@@ -221,8 +228,7 @@ fn download(download: Download, folder: &Path, stop_at: u8) -> (Outcome, Vec<Eve
 }
 
 fn save(path: &str, format: Format, folder: &Path) -> Outcome {
-    let source = url(path).into();
-    download(Download { source, format }, folder, 101).0
+    download(Download::new(url(path), format), folder, 101).0
 }
 
 fn names(folder: &Path) -> Vec<String> {
@@ -234,16 +240,26 @@ fn names(folder: &Path) -> Vec<String> {
     names
 }
 
-/// Codec types and heights, such as `video,360 audio`.
+/// Codecs and heights, such as `h264,360 aac`.
 fn streams(path: &Path) -> String {
-    let output = Command::new("ffprobe")
-        .args(["-v", "error", "-show_entries", "stream=codec_name,height"])
-        .args(["-of", "csv=p=0"])
-        .arg(path)
-        .output()
-        .unwrap();
-    let text = String::from_utf8(output.stdout).unwrap();
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    let output = Command::new("ffmpeg").arg("-i").arg(path).output().unwrap();
+    let text = String::from_utf8_lossy(&output.stderr);
+    let word = |line: &str, kind: &str| {
+        let rest = line.split_once(kind)?.1;
+        rest.split([' ', ',']).next().map(str::to_owned)
+    };
+    let mut streams = Vec::new();
+    for line in text.lines().filter(|line| line.contains("Stream #")) {
+        if let Some(codec) = word(line, "Video: ") {
+            let height = ["720", "360"]
+                .into_iter()
+                .find(|height| line.contains(&format!("x{height}")));
+            streams.push(format!("{codec},{}", height.unwrap_or("?")));
+        } else if let Some(codec) = word(line, "Audio: ").or_else(|| word(line, "Subtitle: ")) {
+            streams.push(codec);
+        }
+    }
+    streams.join(" ")
 }
 
 #[test]
@@ -293,7 +309,7 @@ fn saves_a_video_from_a_playlist() {
     };
     let source: Source = playlist.entries[1].source.clone();
     let format = video(Container::Mp4, 360);
-    let (outcome, _) = download(Download { source, format }, folder.path(), 101);
+    let (outcome, _) = download(Download::new(source, format), folder.path(), 101);
     let Outcome::Done(report) = outcome else {
         panic!("{outcome:?}");
     };
@@ -305,10 +321,7 @@ fn saves_a_video_from_a_playlist() {
 #[ignore = "needs yt-dlp and FFmpeg"]
 fn continues_after_a_stop() {
     let folder = tempfile::tempdir().unwrap();
-    let task = Download {
-        source: url("/slow/clip.mp4").into(),
-        format: Format::default(),
-    };
+    let task = Download::new(url("/slow/clip.mp4"), Format::default());
     let (outcome, events) = download(task.clone(), folder.path(), 40);
     assert!(matches!(outcome, Outcome::Cancelled), "{outcome:?}");
     assert!(
@@ -329,4 +342,136 @@ fn continues_after_a_stop() {
     assert!(first.unwrap() >= 30, "started again at {first:?}");
     assert_eq!(names(folder.path()), ["clip.mp4"]);
     assert_eq!(streams(&folder.path().join("clip.mp4")), "h264,720 aac");
+}
+
+fn with_extras(placement: Placement, languages: &[&str]) -> Download {
+    let mut download = Download::new(url("/video.html"), video(Container::Mp4, 360));
+    download.subtitles = Some(Subtitles {
+        languages: languages.iter().map(|&text| text.into()).collect(),
+        placement,
+    });
+    download.thumbnail = Some(placement);
+    download
+}
+
+fn warnings(events: &[EventKind]) -> Vec<&str> {
+    let warnings = events.iter().filter_map(|event| match event {
+        EventKind::Warning(text) => Some(text.as_str()),
+        _ => None,
+    });
+    warnings.collect()
+}
+
+#[test]
+#[ignore = "needs yt-dlp and FFmpeg"]
+fn saves_subtitles_and_a_thumbnail() {
+    let folder = tempfile::tempdir().unwrap();
+    let task = with_extras(Placement::Separate, &["en", "xx"]);
+    let (outcome, events) = download(task, folder.path(), 101);
+    let Outcome::Done(report) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let names: Vec<_> = report
+        .outputs
+        .iter()
+        .map(|output| output.path.file_name().unwrap().to_str().unwrap())
+        .map(|name| name.split_once("(1)").unwrap().1)
+        .collect();
+    assert_eq!(names, [".mp4", ".en.srt", ".jpg"]);
+    assert_eq!(warnings(&events), ["no subtitles in this language: xx"]);
+    let subtitles = fs::read_to_string(&report.outputs[1].path).unwrap();
+    assert!(subtitles.contains("00:00:01,000 --> 00:00:03,000"));
+
+    let task = with_extras(Placement::Embedded, &["en"]);
+    let (outcome, events) = download(task, folder.path(), 101);
+    let Outcome::Done(report) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(report.outputs.len(), 1);
+    assert_eq!(warnings(&events), [""; 0]);
+    let streams = streams(&report.outputs[0].path);
+    assert!(
+        streams.starts_with("h264,360 aac mov_text ") && streams.contains("jpeg"),
+        "{streams}"
+    );
+}
+
+/// Keeps the first bytes of the file, or fails.
+struct Cut(Option<usize>);
+
+impl Task for Cut {
+    fn run(&self, cx: &Context<'_>) -> ciut_core::Result<Vec<OutputFile>> {
+        let bytes = fs::read(cx.input()?)?;
+        let mut output = cx.create("cut", "mp4")?;
+        output.write_all(&bytes[..self.0.unwrap_or(1)])?;
+        match self.0 {
+            Some(_) => Ok(vec![output]),
+            None => Err(Error::Failed("no luck".into())),
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs yt-dlp and FFmpeg"]
+fn processes_the_download_in_the_same_job() {
+    let folder = tempfile::tempdir().unwrap();
+    let run_then = |cut: Option<usize>| {
+        let job = Download::new(url("/clip.mp4"), Format::default())
+            .job_then(Destination::Folder(folder.path().into()), move |file| {
+                Ok(Job::new(Cut(cut), vec![file], Destination::BesideInput).only_if_smaller())
+            })
+            .unwrap();
+        let (outcome, events) = run(job, 101);
+        let Outcome::Done(report) = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(report.outputs.len(), 1);
+        (report.outputs[0].bytes, warnings(&events).join(""))
+    };
+    assert_eq!(run_then(Some(5)), (5, String::new()));
+    assert_eq!(names(folder.path()), ["clip-cut.mp4"]);
+
+    let (bytes, warning) = run_then(None);
+    assert!(bytes > 1000);
+    assert!(warning.contains("no luck"), "{warning}");
+    assert_eq!(names(folder.path()), ["clip-cut.mp4", "clip.mp4"]);
+}
+
+#[test]
+fn refuses_impossible_options() {
+    let site = DownloadUrl::parse("https://example.com/").unwrap();
+    let folder = || Destination::Folder("out".into());
+    let check = |format, change: fn(&mut Download), destination| {
+        let mut download = Download::new(site.clone(), format);
+        change(&mut download);
+        download.job(destination).map(|_| ())
+    };
+    let audio = Format::Audio(AudioFormat::Mp3);
+    let webm = video(Container::Webm, 720);
+    let file = Destination::File("a.mp4".into());
+    let english = |download: &mut Download| {
+        download.subtitles = Some(Subtitles {
+            languages: vec!["en".into()],
+            placement: Placement::Embedded,
+        });
+    };
+    let pattern = |download: &mut Download| {
+        download.subtitles = Some(Subtitles {
+            languages: vec![".*".into()],
+            placement: Placement::Separate,
+        });
+    };
+    let embedded = |download: &mut Download| download.thumbnail = Some(Placement::Embedded);
+    let separate = |download: &mut Download| download.thumbnail = Some(Placement::Separate);
+    assert!(check(webm, english, folder()).is_ok());
+    assert!(check(audio, embedded, folder()).is_ok());
+    for result in [
+        check(audio, english, folder()),
+        check(webm, pattern, folder()),
+        check(webm, embedded, folder()),
+        check(Format::default(), separate, file),
+        check(audio, |_| {}, Destination::BesideInput),
+    ] {
+        assert!(matches!(result, Err(Error::InvalidOptions(_))));
+    }
 }

@@ -232,11 +232,13 @@ impl Plan {
 
     pub(crate) fn create(
         &self,
-        input: Option<&PathBuf>,
+        named_after: Option<&Path>,
         suffix: &str,
         extension: &str,
     ) -> Result<OutputFile> {
-        let stem = input.and_then(|path| path.file_stem()).unwrap_or_default();
+        let stem = named_after
+            .and_then(|path| path.file_stem())
+            .unwrap_or_default();
         let stem = if suffix.is_empty() {
             stem.to_owned()
         } else {
@@ -334,7 +336,7 @@ fn shorten(stem: &OsStr, max_bytes: usize) -> OsString {
 }
 
 /// Makes a name from an untrusted source safe on all three operating systems.
-fn safe_stem(text: &str) -> String {
+pub(crate) fn safe_stem(text: &str) -> String {
     let replaced: String = text
         .chars()
         .map(|c| match c {

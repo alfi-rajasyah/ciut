@@ -8,15 +8,24 @@ use serde_json::Value;
 use super::{
     Container, DownloadError, Source,
     folder::WorkFolder,
-    inspect::{is_live, title},
+    inspect::{is_language, is_live, title},
     yt_dlp,
 };
-use crate::{Context, Destination, Error, Job, OutputFile, Result, Task, Tool, ToolState};
+use crate::{
+    Context, Destination, Error, Job, OutputFile, Result, Task, Tool, ToolState, job::Next,
+    output::safe_stem,
+};
 
 /// Speed that changes all the time is hard to read.
 const SPEED_INTERVAL: Duration = Duration::from_millis(500);
 /// yt-dlp still has to join the parts after the last byte arrived.
 const DOWNLOAD_SHARE: f64 = 0.98;
+/// The same if another step follows. Nobody knows how long that takes.
+const DOWNLOAD_SHARE_WITH_NEXT: f64 = 0.5;
+/// Name of all files in the work folder.
+const MEDIA: &str = "media";
+/// Leaves room for a language and a number in the longest possible file name.
+const MAX_TITLE_BYTES: usize = 180;
 
 /// Saves one video, or only its audio.
 ///
@@ -26,6 +35,26 @@ const DOWNLOAD_SHARE: f64 = 0.98;
 pub struct Download {
     pub source: Source,
     pub format: Format,
+    pub subtitles: Option<Subtitles>,
+    pub thumbnail: Option<Placement>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Subtitles {
+    /// From [`Subtitle::language`](super::Subtitle::language). A missing language is a warning,
+    /// not an error.
+    pub languages: Vec<String>,
+    pub placement: Placement,
+}
+
+/// Where subtitles or a thumbnail go.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Placement {
+    /// SRT or JPG files beside the result.
+    #[default]
+    Separate,
+    /// Inside the result. Only a video can hold subtitles, and WebM cannot hold a thumbnail.
+    Embedded,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -129,25 +158,159 @@ impl Format {
     }
 }
 
+/// Creates the job for a downloaded file.
+type NextJob = Box<dyn Fn(PathBuf) -> Result<Job> + Send>;
+
 impl Download {
-    /// `destination` must be a folder or a file, because there is no input to save beside.
+    pub fn new(source: impl Into<Source>, format: Format) -> Self {
+        Self {
+            source: source.into(),
+            format,
+            subtitles: None,
+            thumbnail: None,
+        }
+    }
+
+    /// The first output is the video or audio. `destination` must be a folder, or a file if there
+    /// is only one output.
     pub fn job(self, destination: Destination) -> Result<Job> {
-        match destination {
-            Destination::Folder(_) | Destination::File(_) => {
-                Ok(Job::new(self, Vec::new(), destination))
-            }
-            Destination::BesideInput | Destination::InPlace => Err(Error::InvalidOptions(
-                "choose a folder for the download".into(),
+        self.create_job(destination, None)
+    }
+
+    /// Downloads and then processes the file in the same job, for example with
+    /// `|file| compress(file, mode, Destination::BesideInput)`. The destination of that job is
+    /// ignored.
+    ///
+    /// Saves only the processed file. If processing fails or does not make the file smaller, the
+    /// job saves the download instead and sends a warning.
+    pub fn job_then(
+        self,
+        destination: Destination,
+        next: impl Fn(PathBuf) -> Result<Job> + Send + 'static,
+    ) -> Result<Job> {
+        // Creating a job does not read the file, so this finds wrong options before the download.
+        next(format!("media.{}", self.format.extension()).into())?;
+        self.create_job(destination, Some(Box::new(next)))
+    }
+
+    fn create_job(self, destination: Destination, next: Option<NextJob>) -> Result<Job> {
+        let problem = self.problem(&destination);
+        match problem {
+            Some(problem) => Err(Error::InvalidOptions(problem.into())),
+            None => Ok(Job::new(
+                DownloadTask {
+                    download: self,
+                    next,
+                },
+                Vec::new(),
+                destination,
             )),
         }
     }
 
-    fn fetch(&self, cx: &Context<'_>, folder: &Path) -> Result<Fetched> {
+    fn problem(&self, destination: &Destination) -> Option<&'static str> {
+        let subtitles = self.subtitles.as_ref();
+        let is = |wanted| {
+            (
+                subtitles.is_some_and(|subtitles| subtitles.placement == wanted),
+                self.thumbnail == Some(wanted),
+            )
+        };
+        let (separate_subtitles, separate_thumbnail) = is(Placement::Separate);
+        let (embedded_subtitles, embedded_thumbnail) = is(Placement::Embedded);
+        let is_webm = self.format.extension() == Container::Webm.extension();
+        if matches!(destination, Destination::BesideInput | Destination::InPlace) {
+            Some("choose a folder for the download")
+        } else if matches!(destination, Destination::File(_))
+            && (separate_subtitles || separate_thumbnail)
+        {
+            Some("choose a folder to save more than one file")
+        } else if subtitles.is_some_and(|subtitles| {
+            subtitles.languages.is_empty()
+                || !subtitles.languages.iter().all(|text| is_language(text))
+        }) {
+            Some("choose at least one valid subtitle language")
+        } else if embedded_subtitles && matches!(self.format, Format::Audio(_)) {
+            Some("an audio file cannot hold subtitles")
+        } else if embedded_thumbnail && is_webm {
+            Some("a WebM file cannot hold a thumbnail")
+        } else {
+            None
+        }
+    }
+
+    fn extra_arguments(&self) -> Vec<String> {
+        let mut arguments = Vec::new();
+        let mut add = |list: &[&str]| arguments.extend(list.iter().map(|&text| text.to_owned()));
+        if let Some(subtitles) = &self.subtitles {
+            add(&["--write-subs", "--write-auto-subs"]);
+            add(&[&format!("--sub-langs={}", subtitles.languages.join(","))]);
+            add(&["--convert-subs", self.subtitle_extension()]);
+            if subtitles.placement == Placement::Embedded {
+                add(&["--embed-subs"]);
+            }
+        }
+        if let Some(placement) = self.thumbnail {
+            add(&["--write-thumbnail", "--convert-thumbnails", "jpg"]);
+            if placement == Placement::Embedded {
+                add(&["--embed-thumbnail"]);
+            }
+        }
+        arguments
+    }
+
+    fn subtitle_extension(&self) -> &'static str {
+        match (&self.subtitles, self.format) {
+            // WebM holds no other type.
+            (
+                Some(Subtitles {
+                    placement: Placement::Embedded,
+                    ..
+                }),
+                Format::Video {
+                    container: Container::Webm,
+                    ..
+                },
+            ) => "vtt",
+            _ => "srt",
+        }
+    }
+
+    /// Collects the separate files, and warns about everything that the site did not have.
+    fn extras(&self, cx: &Context<'_>, folder: &Path, title: &str) -> Result<Vec<OutputFile>> {
+        let mut outputs = Vec::new();
+        if let Some(subtitles) = &self.subtitles {
+            let extension = self.subtitle_extension();
+            for language in &subtitles.languages {
+                let file = folder.join(format!("{MEDIA}.{language}.{extension}"));
+                if !file.exists() {
+                    cx.warn(format!("no subtitles in this language: {language}"));
+                } else if subtitles.placement == Placement::Separate {
+                    let mut output = cx.create_named(&format!("{title}.{language}"), extension)?;
+                    output.take(&file)?;
+                    outputs.push(output);
+                }
+            }
+        }
+        if let Some(placement) = self.thumbnail {
+            let file = folder.join(format!("{MEDIA}.jpg"));
+            if !file.exists() {
+                cx.warn("the site has no usable thumbnail");
+            } else if placement == Placement::Separate {
+                let mut output = cx.create_named(title, "jpg")?;
+                output.take(&file)?;
+                outputs.push(output);
+            }
+        }
+        Ok(outputs)
+    }
+
+    fn fetch(&self, cx: &Context<'_>, folder: &Path, share: f64) -> Result<Fetched> {
         let mut command = yt_dlp::command();
         command
             // Relative names, because yt-dlp gives characters such as % and : in a path a meaning.
             .current_dir(folder)
-            .args(["--output", "media.%(ext)s"])
+            .args(["--output", &format!("{MEDIA}.%(ext)s")])
             .args(["--no-simulate", "--progress", "--newline", "--no-mtime"])
             // Each line is a JSON list, in ASCII. Quotes in a title cannot break it.
             .args([
@@ -158,7 +321,8 @@ impl Download {
                 "--progress-template",
                 "download:[\"progress\",%(info.format_id)j,%(progress.{status,downloaded_bytes,total_bytes,total_bytes_estimate,speed,fragment_index,fragment_count})j]",
             ])
-            .args(self.format.arguments());
+            .args(self.format.arguments())
+            .args(self.extra_arguments());
 
         let mut title = None;
         let mut file = None;
@@ -189,7 +353,7 @@ impl Download {
                     if let Some(fraction) =
                         progress.update(line[1].as_str().unwrap_or_default(), state)
                     {
-                        cx.progress((fraction * DOWNLOAD_SHARE) as f32);
+                        cx.progress((fraction * share) as f32);
                     }
                     if let Some(speed) = state["speed"].as_f64()
                         && last_speed.is_none_or(|last| last.elapsed() >= SPEED_INTERVAL)
@@ -217,27 +381,82 @@ struct Fetched {
     media: PathBuf,
 }
 
-impl Task for Download {
+struct DownloadTask {
+    download: Download,
+    next: Option<NextJob>,
+}
+
+impl Task for DownloadTask {
     fn run(&self, cx: &Context<'_>) -> Result<Vec<OutputFile>> {
         if Tool::Ffmpeg.check() == ToolState::Missing {
             return Err(Error::EngineMissing(Tool::Ffmpeg));
         }
-        let folder = WorkFolder::open(cx.folder(), &(&self.source, self.format))?;
-        let result = self.fetch(cx, folder.path()).and_then(|fetched| {
-            let mut output = cx.create_named(&fetched.title, self.format.extension())?;
-            if fetched.media.extension().and_then(|text| text.to_str())
-                != Some(self.format.extension())
-            {
-                return Err(DownloadError::FormatUnavailable.into());
-            }
-            output.take(&fetched.media)?;
-            Ok(vec![output])
-        });
+        let Download {
+            source,
+            format,
+            subtitles,
+            thumbnail,
+        } = &self.download;
+        let folder = WorkFolder::open(cx.folder(), &(source, format, subtitles, thumbnail))?;
+        let result = self.run_in(cx, folder.path());
         match &result {
             Ok(_) => folder.delete(),
             Err(_) => folder.keep(),
         }
         result
+    }
+}
+
+impl DownloadTask {
+    fn run_in(&self, cx: &Context<'_>, folder: &Path) -> Result<Vec<OutputFile>> {
+        let share = match self.next {
+            Some(_) => DOWNLOAD_SHARE_WITH_NEXT,
+            None => DOWNLOAD_SHARE,
+        };
+        let Fetched { title, media } = self.download.fetch(cx, folder, share)?;
+        let extension = self.download.format.extension();
+        if media.extension().and_then(|text| text.to_str()) != Some(extension) {
+            return Err(DownloadError::FormatUnavailable.into());
+        }
+        let title = &title[..title.floor_char_boundary(MAX_TITLE_BYTES)];
+
+        let mut outputs = match &self.next {
+            Some(next) => process(cx, next, &media, title, share as f32)?,
+            None => Vec::new(),
+        };
+        if outputs.is_empty() {
+            let mut output = cx.create_named(title, extension)?;
+            output.take(&media)?;
+            outputs.push(output);
+        }
+        outputs.extend(self.download.extras(cx, folder, title)?);
+        Ok(outputs)
+    }
+}
+
+/// Returns nothing if the download itself is the best result.
+fn process(
+    cx: &Context<'_>,
+    next: &NextJob,
+    media: &Path,
+    title: &str,
+    start: f32,
+) -> Result<Vec<OutputFile>> {
+    // The outputs are named after a file, so give the title an extension that they can drop.
+    let name = PathBuf::from(format!("{}.media", safe_stem(title)));
+    match next(media.to_owned()).and_then(|job| cx.run_next(&job, &name, start)) {
+        Ok(Next::Done(outputs)) => Ok(outputs),
+        Ok(Next::NotSmaller) => {
+            cx.warn("the download is already small, so it was saved without changes");
+            Ok(Vec::new())
+        }
+        Err(Error::Cancelled) => Err(Error::Cancelled),
+        // A stop can look like another error, such as a killed process.
+        Err(error) => {
+            cx.check_cancelled()?;
+            cx.warn(format!("saved the download without changes: {error}"));
+            Ok(Vec::new())
+        }
     }
 }
 
