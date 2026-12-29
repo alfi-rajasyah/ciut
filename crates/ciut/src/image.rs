@@ -3,11 +3,12 @@
 use std::process::ExitCode;
 
 use ciut_core::{
-    Config, Log,
+    Config, FileKind, Log,
     image::{Crop, Edit, Format, Resize, Rotate},
+    pdf::StripMetadata,
 };
 
-use crate::{files::Files, quality::Quality};
+use crate::{files::Files, password::Passwords, quality::Quality};
 
 #[derive(clap::Args)]
 pub struct ResizeArgs {
@@ -44,6 +45,9 @@ pub struct RotateArgs {
 pub struct StripArgs {
     #[command(flatten)]
     files: Files,
+
+    #[command(flatten)]
+    passwords: Passwords,
 
     /// Replace the original files
     #[arg(long, conflicts_with_all = ["out", "output"])]
@@ -103,6 +107,10 @@ pub fn strip(args: StripArgs, config: &Config, log: &Log) -> ExitCode {
     };
     args.files
         .run("strip", args.in_place, config, log, |input, destination| {
+            if FileKind::from_path(&input) == Some(FileKind::Pdf) {
+                let password = args.passwords.get(&input)?;
+                return Ok(StripMetadata { password }.job(input, destination));
+            }
             edit.job(input, destination)
         })
 }

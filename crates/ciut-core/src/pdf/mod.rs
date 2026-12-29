@@ -16,7 +16,7 @@ mod protect;
 mod split;
 
 pub use compress::{Compress, ImageSettings};
-pub use document::{Password, needs_password};
+pub use document::{Password, has_password, needs_password};
 pub use merge::Merge;
 pub use metadata::{EditMetadata, Metadata, StripMetadata};
 pub use organize::{Edit, Organize};

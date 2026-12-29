@@ -33,6 +33,15 @@ pub struct Files {
 }
 
 impl Files {
+    pub fn has_destination(&self) -> bool {
+        self.out.is_some() || self.output.is_some()
+    }
+
+    /// The files, and whether to print JSON. For commands that save nothing.
+    pub fn inputs(self) -> (Vec<PathBuf>, bool) {
+        (without_duplicates(self.files), self.json)
+    }
+
     /// Runs one job for each file. `action` is the name of the command in the log.
     pub fn run(
         self,

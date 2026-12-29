@@ -35,6 +35,17 @@ impl Sandbox {
         self.command(args).output().unwrap()
     }
 
+    fn ciut_with_stdin(&self, args: &[&str], input: &str) -> Output {
+        let mut command = self.command(args);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        // The program may end without reading it.
+        let _ = stdin.write_all(input.as_bytes());
+        drop(stdin);
+        child.wait_with_output().unwrap()
+    }
+
     fn command(&self, args: &[&str]) -> Command {
         let home = self.path("home");
         let mut command = Command::new(env!("CARGO_BIN_EXE_ciut"));
@@ -401,14 +412,7 @@ fn reads_passwords_only_from_stdin() {
     sandbox.write("b.pdf", &pdf(2));
     sandbox.write("c.pdf", &locked_pdf(3, "other secret"));
     let run = |args: &[&str], input: &str| {
-        let mut command = sandbox.command(args);
-        command.stdin(Stdio::piped()).stdout(Stdio::piped());
-        let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        // The program may end without reading it.
-        let _ = stdin.write_all(input.as_bytes());
-        drop(stdin);
-        let output = child.wait_with_output().unwrap();
+        let output = sandbox.ciut_with_stdin(args, input);
         let text = [output.stdout.clone(), output.stderr.clone()].concat();
         assert!(!String::from_utf8_lossy(&text).contains("secret"));
         output
@@ -431,6 +435,70 @@ fn reads_passwords_only_from_stdin() {
     assert_eq!(error(&compress, ""), "password_required");
     assert_eq!(error(&compress[..3], "first secret"), "password_required");
     assert!(!sandbox.log().contains("secret"));
+}
+
+#[test]
+fn locks_and_unlocks_pdfs() {
+    let sandbox = Sandbox::new();
+    sandbox.write("a.pdf", &pdf(3));
+    let run = |args: &[&str], input: &str| {
+        let args = [args, &["--password-stdin"]].concat();
+        code(&sandbox.ciut_with_stdin(&args, input))
+    };
+    let lock = ["lock", "a.pdf", "--no-print", "--owner-password"];
+    assert_eq!(run(&lock, "one\ntwo\n"), 0);
+    let locked = sandbox.path("a-protected.pdf");
+    assert_eq!(rotations(&locked, "one"), [90, 180, 270]);
+    assert!(QPdf::read(&locked).is_err());
+
+    // The new password comes first, then the present one.
+    let change = ["lock", "a-protected.pdf", "--in-place"];
+    assert_eq!(run(&change, "three\n"), 4);
+    assert_eq!(run(&change, "three\nwrong\n"), 4);
+    assert_eq!(run(&change, "three\none\n"), 0);
+    assert_eq!(rotations(&locked, "three").len(), 3);
+
+    assert_eq!(run(&["unlock", "a-protected.pdf"], "one"), 4);
+    assert_eq!(run(&["unlock", "a-protected.pdf"], "three"), 0);
+    let unlocked = sandbox.path("a-protected-unlocked.pdf");
+    assert!(!QPdf::read(unlocked).unwrap().is_encrypted());
+    assert_eq!(run(&["unlock", "a.pdf"], "three"), 4);
+
+    assert_eq!(run(&["lock", "a.pdf"], ""), 2);
+    assert_eq!(run(&["lock", "a.pdf"], "\n"), 2);
+    assert_eq!(code(&sandbox.ciut_with_stdin(&["lock", "a.pdf"], "one")), 2);
+}
+
+#[test]
+fn shows_changes_and_removes_pdf_metadata() {
+    let sandbox = Sandbox::new();
+    sandbox.write("a.pdf", &pdf(1));
+    let show = |name: &str| {
+        let output = sandbox.ciut(&["metadata", name, "--json"]);
+        assert_eq!(code(&output), 0, "{output:?}");
+        json(&output)["files"][0]["metadata"].clone()
+    };
+    assert_eq!(show("a.pdf"), serde_json::json!({}));
+    let change = [
+        "metadata",
+        "a.pdf",
+        "--title",
+        "My\u{1b}[2J book",
+        "--in-place",
+    ];
+    assert_eq!(code(&sandbox.ciut(&change)), 0);
+    assert_eq!(show("a.pdf")["title"], "My\u{1b}[2J book");
+    let output = sandbox.ciut(&["metadata", "a.pdf", "missing.pdf"]);
+    assert_eq!(code(&output), 1);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("title:    My\u{fffd}[2J book"), "{text}");
+
+    assert_eq!(code(&sandbox.ciut(&["strip", "a.pdf", "-o", "b.pdf"])), 0);
+    assert_eq!(show("b.pdf"), serde_json::json!({}));
+    for args in [["-o", "c.pdf"].as_slice(), &["--in-place"]] {
+        let args = [&["metadata", "a.pdf"], args].concat();
+        assert_eq!(code(&sandbox.ciut(&args)), 2);
+    }
 }
 
 #[test]

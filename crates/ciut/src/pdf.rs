@@ -4,15 +4,19 @@ use std::{path::PathBuf, process::ExitCode, str::FromStr};
 
 use ciut_core::{
     Config, Destination, Error, Log,
-    pdf::{Edit, Merge, Organize, PageRange, Pages, Split, SplitBy},
+    pdf::{
+        Edit, EditMetadata, Merge, Metadata, Organize, PageRange, Pages, Protect, Split, SplitBy,
+        Unlock,
+    },
 };
 use clap::ArgGroup;
-use serde_json::Map;
+use serde_json::{Map, json};
 
 use crate::{
+    exit,
     files::{Files, destination},
     password::Passwords,
-    run::{self, Interrupt, Item, Options},
+    run::{self, Interrupt, Item, Options, error_json, print_line, printable},
 };
 
 #[derive(clap::Args)]
@@ -174,4 +178,211 @@ pub fn pages(args: PagesArgs, config: &Config, log: &Log) -> ExitCode {
             let edits = edits.clone();
             Ok(Organize { edits, password }.job(input, destination))
         })
+}
+
+#[derive(clap::Args)]
+pub struct LockArgs {
+    /// Do not allow printing
+    #[arg(long)]
+    no_print: bool,
+
+    /// Do not allow copying text and images
+    #[arg(long)]
+    no_copy: bool,
+
+    /// Also ask for an owner password, which opens the PDF without these limits
+    #[arg(long)]
+    owner_password: bool,
+
+    #[command(flatten)]
+    files: Files,
+
+    /// Read passwords from standard input, one on each line: the new password, the owner password
+    /// if you use it, then the present passwords of PDFs that have one
+    #[arg(long)]
+    password_stdin: bool,
+
+    /// Replace the original files
+    #[arg(long, conflicts_with_all = ["out", "output"])]
+    in_place: bool,
+}
+
+#[derive(clap::Args)]
+pub struct UnlockArgs {
+    #[command(flatten)]
+    files: Files,
+
+    #[command(flatten)]
+    passwords: Passwords,
+
+    /// Replace the original files
+    #[arg(long, conflicts_with_all = ["out", "output"])]
+    in_place: bool,
+}
+
+#[derive(clap::Args)]
+#[command(group = ArgGroup::new("change").multiple(true))]
+pub struct MetadataArgs {
+    /// Set the title, or remove it with ""
+    #[arg(long, value_name = "TEXT", group = "change")]
+    title: Option<String>,
+
+    /// Set the author, or remove it with ""
+    #[arg(long, value_name = "TEXT", group = "change")]
+    author: Option<String>,
+
+    /// Set the subject, or remove it with ""
+    #[arg(long, value_name = "TEXT", group = "change")]
+    subject: Option<String>,
+
+    /// Set the keywords, or remove them with ""
+    #[arg(long, value_name = "TEXT", group = "change")]
+    keywords: Option<String>,
+
+    #[command(flatten)]
+    files: Files,
+
+    #[command(flatten)]
+    passwords: Passwords,
+
+    /// Replace the original files
+    #[arg(long, requires = "change", conflicts_with_all = ["out", "output"])]
+    in_place: bool,
+}
+
+pub fn lock(args: LockArgs, config: &Config, log: &Log) -> ExitCode {
+    let passwords = Passwords::new(args.password_stdin);
+    let new = passwords.choose("New password").and_then(|password| {
+        let owner = args
+            .owner_password
+            .then(|| passwords.choose("Owner password"));
+        Ok((password, owner.transpose()?))
+    });
+    let (password, owner_password) = match new {
+        Ok(new) => new,
+        Err(error) => {
+            eprintln!("ciut: {error}");
+            return ExitCode::from(exit::INVALID_ARGUMENTS);
+        }
+    };
+    args.files
+        .run("lock", args.in_place, config, log, |input, destination| {
+            let task = Protect {
+                password: password.clone(),
+                owner_password: owner_password.clone(),
+                allow_print: !args.no_print,
+                allow_copy: !args.no_copy,
+                current: passwords.get_to_change(&input)?,
+            };
+            Ok(task.job(input, destination))
+        })
+}
+
+pub fn unlock(args: UnlockArgs, config: &Config, log: &Log) -> ExitCode {
+    args.files.run(
+        "unlock",
+        args.in_place,
+        config,
+        log,
+        |input, destination| {
+            let password = args
+                .passwords
+                .get_to_change(&input)?
+                .ok_or_else(|| Error::InvalidOptions("the PDF has no password".into()))?;
+            Ok(Unlock { password }.job(input, destination))
+        },
+    )
+}
+
+pub fn metadata(args: MetadataArgs, config: &Config, log: &Log) -> ExitCode {
+    let change = EditMetadata {
+        title: args.title,
+        author: args.author,
+        subject: args.subject,
+        keywords: args.keywords,
+        password: None,
+    };
+    let texts = [
+        &change.title,
+        &change.author,
+        &change.subject,
+        &change.keywords,
+    ];
+    if texts.iter().all(|text| text.is_none()) {
+        return show_metadata(args.files, &args.passwords);
+    }
+    args.files.run(
+        "metadata",
+        args.in_place,
+        config,
+        log,
+        |input, destination| {
+            let password = args.passwords.get(&input)?;
+            let change = change.clone();
+            Ok(EditMetadata { password, ..change }.job(input, destination))
+        },
+    )
+}
+
+fn show_metadata(files: Files, passwords: &Passwords) -> ExitCode {
+    if files.has_destination() {
+        eprintln!("ciut: choose what to change, such as with --title");
+        return ExitCode::from(exit::INVALID_ARGUMENTS);
+    }
+    let (files, as_json) = files.inputs();
+    let mut failures = 0;
+    let mut results = Vec::new();
+    for file in &files {
+        let name = file.to_string_lossy();
+        let result = passwords
+            .get(file)
+            .and_then(|password| Metadata::read(file, password.as_ref()));
+        let mut value = json!({ "input": name });
+        match result {
+            Ok(metadata) => {
+                let mut texts = Map::new();
+                if !as_json {
+                    print_line(&format!("{}:", printable(&name)));
+                }
+                for (key, text) in [
+                    ("title", metadata.title),
+                    ("author", metadata.author),
+                    ("subject", metadata.subject),
+                    ("keywords", metadata.keywords),
+                    ("creator", metadata.creator),
+                    ("producer", metadata.producer),
+                    ("created", metadata.created),
+                    ("modified", metadata.modified),
+                ] {
+                    let Some(text) = text else { continue };
+                    if !as_json {
+                        print_line(&format!("  {:<10}{}", format!("{key}:"), printable(&text)));
+                    }
+                    texts.insert(key.into(), text.into());
+                }
+                if texts.is_empty() && !as_json {
+                    print_line("  no metadata");
+                }
+                value["status"] = "done".into();
+                value["metadata"] = texts.into();
+            }
+            Err(error) => {
+                failures += 1;
+                if !as_json {
+                    eprintln!("{}: {error}", printable(&name));
+                }
+                value["status"] = "failed".into();
+                value["error"] = error_json(&error);
+            }
+        }
+        results.push(value);
+    }
+    if as_json {
+        print_line(&json!({ "files": results }).to_string());
+    }
+    ExitCode::from(match failures {
+        0 => 0,
+        _ if failures < files.len() => exit::PARTLY_FAILED,
+        _ => exit::FAILED,
+    })
 }
