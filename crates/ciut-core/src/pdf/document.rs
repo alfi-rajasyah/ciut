@@ -56,6 +56,16 @@ pub fn needs_password(path: &Path) -> Result<bool> {
     }
 }
 
+/// Whether the file has a password. It may still open without one, but then has limits on printing
+/// or copying that only the owner password lifts.
+pub fn has_password(path: &Path) -> Result<bool> {
+    match open(path, None) {
+        Ok(pdf) => Ok(pdf.is_encrypted()),
+        Err(Error::PasswordRequired) => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
 fn check_open(result: qpdf::Result<QPdf>, password: Option<&Password>) -> Result<QPdf> {
     let pdf = result.map_err(|e| match error(e) {
         Error::WrongPassword if password.is_none() => Error::PasswordRequired,
