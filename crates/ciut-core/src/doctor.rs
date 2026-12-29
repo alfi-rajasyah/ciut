@@ -5,10 +5,12 @@ use std::{
     io::Read,
     process::{Command, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// Sites change often, so yt-dlp itself warns after this time too.
+const MAX_YT_DLP_AGE_DAYS: u64 = 90;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -70,6 +72,10 @@ impl Tool {
         if self == Self::Deno && numbers(&version) < vec![2, 3] {
             return ToolState::TooOld { version };
         }
+        if self == Self::YtDlp && age_in_days(&version).is_some_and(|age| age > MAX_YT_DLP_AGE_DAYS)
+        {
+            return ToolState::TooOld { version };
+        }
         ToolState::Ready { version }
     }
 
@@ -102,7 +108,8 @@ impl Tool {
             Self::Ffmpeg => "https://ffmpeg.org/download.html",
             Self::YtDlp if has("pacman") => "sudo pacman -S yt-dlp",
             // The packages of most other distributions are too old for many sites.
-            Self::YtDlp => "pipx install \"yt-dlp[default]\"",
+            // `--force` also updates it.
+            Self::YtDlp => "pipx install --force \"yt-dlp[default]\"",
             Self::Deno if has("pacman") => "sudo pacman -S deno",
             Self::Deno => "curl -fsSL https://deno.land/install.sh | sh",
         }
@@ -152,6 +159,20 @@ fn find_version(line: &str) -> Option<String> {
         .map(|word| word.chars().filter(|c| !c.is_control()).collect())
 }
 
+/// The age of a version that is a date, such as `2026.01.31`.
+fn age_in_days(version: &str) -> Option<u64> {
+    let [year, month, day, ..] = numbers(version)[..] else {
+        return None;
+    };
+    if !(2000..10_000).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let date = humantime::parse_rfc3339(&format!("{year}-{month:02}-{day:02}T00:00:00Z")).ok()?;
+    // A date in the future means that the clock of the computer is wrong.
+    let age = SystemTime::now().duration_since(date).ok()?;
+    Some(age.as_secs() as u64 / 86_400)
+}
+
 fn numbers(version: &str) -> Vec<u32> {
     version
         .split(|c: char| !c.is_ascii_digit())
@@ -176,6 +197,15 @@ mod tests {
         assert!(numbers("2.10.0") > vec![2, 3]);
         assert!(numbers("2.3.0") >= vec![2, 3]);
         assert!(numbers("1.46.3") < vec![2, 3]);
+    }
+
+    #[test]
+    fn knows_the_age_of_a_date() {
+        assert!(age_in_days("2024.04.09").unwrap() > 900);
+        assert!(age_in_days("2024.04.09.232838").unwrap() > 900);
+        assert_eq!(age_in_days("9999.01.01"), None);
+        assert_eq!(age_in_days("2024.13.01"), None);
+        assert_eq!(age_in_days("7.1"), None);
     }
 
     #[test]
