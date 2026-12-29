@@ -9,6 +9,35 @@ means "to shrink" in Indonesian.
 > **Status:** early development, with no release yet. Images, video, audio, and
 > downloads work from the command line. PDFs cannot be converted yet.
 
+## Install
+
+These commands work from the first release on. They need no administrator rights,
+and the same command updates Ciut.
+
+Linux and macOS:
+
+```sh
+curl -fsSL https://github.com/alfi-rajasyah/ciut/releases/latest/download/install.sh | sh
+```
+
+Windows, in PowerShell:
+
+```powershell
+irm https://github.com/alfi-rajasyah/ciut/releases/latest/download/install.ps1 | iex
+```
+
+The scripts check the SHA-256 checksum of the download. You can also download an
+archive and `SHA256SUMS` from the
+[releases page](https://github.com/alfi-rajasyah/ciut/releases).
+
+Ciut runs on Linux with glibc 2.28 or later, macOS 13 or later, and Windows 10
+version 1809 or later. For video and audio, install
+[FFmpeg](https://ffmpeg.org/download.html). For downloads, also install
+[yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/Installation). `ciut doctor` checks
+both.
+
+## Use
+
 ```sh
 ciut compress photo.jpg                       # saves photo-compressed.jpg
 ciut compress photos/*.jpg -p max --out small # light, balanced, or max

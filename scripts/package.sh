@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Make the files of a release in target/release-files: an archive for each
-# platform and SHA256SUMS.
+# platform, the install scripts, and SHA256SUMS.
 #
 # Usage: bash scripts/package.sh <folder with ciut-<platform>/ciut for each platform>
 set -euo pipefail
@@ -14,6 +14,7 @@ rust_licenses=$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html
 output=$PWD/target/release-files
 rm -rf "$output"
 mkdir -p "$output"
+cp scripts/install.sh scripts/install.ps1 "$output/"
 
 for platform in linux-x64 linux-arm64 macos-x64 macos-arm64 windows-x64; do
   name=ciut-$platform

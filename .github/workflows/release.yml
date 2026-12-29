@@ -80,9 +80,29 @@ jobs:
           path: target/release-files
           if-no-files-found: error
 
+  install:
+    needs: package
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, macos-15, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: release
+      - if: runner.os != 'Windows'
+        run: bash scripts/test-install.sh release
+      # Windows PowerShell 5.1, which is part of Windows.
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: scripts/test-install.ps1 release
+
   publish:
     if: github.ref_type == 'tag'
-    needs: package
+    needs: install
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
