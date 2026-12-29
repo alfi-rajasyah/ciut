@@ -15,7 +15,7 @@ let found;
 let lookUp;
 let problem;
 let selected = new Set();
-/** The choices stay for the next address, as far as it has them. */
+/** The choices stay for the next address, except those that depend on the video. */
 const form = { format: "mp4", resolution: "", subtitles: "", placement: "separate", thumbnail: "", compress: "" };
 
 export function setUpDownloads(submitJobs) {
@@ -39,6 +39,8 @@ async function ask(event) {
   try {
     found = await request("POST", "/api/look-up", { url: $("address").value }, lookUp.signal);
     selected = new Set(found.videos.keys());
+    // These depend on the video.
+    form.resolution = form.subtitles = "";
   } catch (error) {
     if (error.name !== "AbortError") showProblem(error);
   }

@@ -467,7 +467,9 @@ function jobButtons(job) {
   const remove = { type: "button", className: "quiet", ariaLabel: text.removeName(job.name), onclick: () => removeJob(job) };
   const downloads = (job.results ?? []).map((result, index) => {
     const link = { className: "button", href: `/api/jobs/${job.id}/results/${index}`, download: result.name, ariaLabel: text.downloadName(result.name) };
-    return make("a", link, text.download);
+    // Tells a video from its subtitles and thumbnail.
+    const type = job.results.length > 1 ? ` ${result.name.split(".").pop().toUpperCase()}` : "";
+    return make("a", link, text.download + type);
   });
   return [...downloads, make("button", remove, text.remove)];
 }
