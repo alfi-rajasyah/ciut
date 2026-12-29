@@ -127,6 +127,8 @@ pub(super) struct Run<'a> {
 pub(super) enum Sink<'a> {
     /// The result, with the name that FFmpeg has for its format.
     File(&'a OutputFile, &'static str),
+    /// A file in the working directory, for the next run.
+    Scratch(&'static str),
     /// Only statistics.
     Nothing,
 }
@@ -192,6 +194,9 @@ impl<'a> Ffmpeg<'a> {
             Sink::File(file, format) => {
                 command.args(["-f", format]);
                 command.arg(file_url(&std::path::absolute(file.path())?));
+            }
+            Sink::Scratch(name) => {
+                command.arg(name);
             }
             Sink::Nothing => {
                 command.args(["-f", "null", "-"]);

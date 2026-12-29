@@ -214,6 +214,7 @@ pub(super) enum Picture {
 /// What happens to the audio tracks.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Sound {
+    Copy,
     /// Copies tracks that fit the format, and encodes the others in high quality.
     CopyIfPossible,
     /// Encodes every track with this bitrate for stereo, unless it already is as small.
@@ -493,6 +494,7 @@ impl Recipe<'_> {
         let fits = self.format.can_copy_audio(&track.codec);
         let light = codec.rate(Preset::Light);
         let (copy, stereo) = match self.sound {
+            Sound::Copy => (true, light),
             Sound::CopyIfPossible => (fits, light),
             Sound::AtMost(stereo) => {
                 let limit = for_channels(track, stereo) * 1.1;

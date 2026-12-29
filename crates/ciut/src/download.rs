@@ -1,7 +1,7 @@
 use std::{num::NonZeroUsize, path::PathBuf, process::ExitCode, time::Duration};
 
 use ciut_core::{
-    CancelToken, Config, Destination, Error, Log, Outcome, Result,
+    CancelToken, Config, Destination, Error, Log, Outcome, Preset, Result,
     download::{
         AudioFormat, Container, Download, DownloadUrl, Format, Found, Placement, Playlist,
         REMINDER, Source, Subtitles, Video, inspect,
@@ -54,6 +54,11 @@ pub struct Args {
     #[arg(long)]
     embed: bool,
 
+    /// Compress the download and save only the smaller file. Add =light, =balanced, or =max to
+    /// choose the preset
+    #[arg(long, value_name = "PRESET", num_args = 0..=1, require_equals = true)]
+    compress: Option<Option<Preset>>,
+
     /// Save in this folder. Without it, Ciut uses the configured folder or the current one
     #[arg(long, value_name = "FOLDER")]
     out: Option<PathBuf>,
@@ -97,7 +102,16 @@ pub fn run(mut args: Args, config: &Config, log: &Log) -> ExitCode {
             Destination::Folder(config.output_dir.clone().unwrap_or_else(|| ".".into()))
         }
     };
-    let create_job = |source: Source| args.download(source, format).job(destination.clone());
+    let preset = args.compress.map(|preset| preset.unwrap_or(config.preset));
+    let create_job = |source: Source| {
+        let download = args.download(source, format);
+        match preset {
+            Some(preset) => download.job_then(destination.clone(), move |file| {
+                ciut_core::compress(file, preset, Destination::BesideInput)
+            }),
+            None => download.job(destination.clone()),
+        }
+    };
     // Finds wrong options before the first slow step.
     if let Err(error @ (Error::InvalidOptions(_) | Error::OutputExists)) =
         create_job(urls[0].clone().into())
