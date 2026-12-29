@@ -7,12 +7,14 @@ Linux, macOS, and Windows. Files are processed on your own computer. *Ciut*
 means "to shrink" in Indonesian.
 
 > **Status:** early development, with no release yet. Compressing JPG, PNG,
-> WebP, and AVIF files works from the command line.
+> WebP, and AVIF files and downloading video work from the command line.
 
 ```sh
 ciut compress photo.jpg                       # saves photo-compressed.jpg
 ciut compress photos/*.jpg -p max --out small # light, balanced, or max
 ciut compress photo.jpg --json                # for scripts
+ciut download URL --info                      # shows what is available
+ciut download URL --quality 1080p             # or --audio-only
 ciut doctor                                   # checks FFmpeg and yt-dlp
 ```
 
