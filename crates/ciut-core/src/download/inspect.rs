@@ -61,7 +61,15 @@ pub struct Entry {
 /// Asks the site what is at this address. This can take many seconds, so do not call it on the
 /// thread of the user interface.
 pub fn inspect(url: &DownloadUrl, cancel: &CancelToken) -> Result<Found> {
-    let source = Source::from(url.clone());
+    inspect_source(url.clone().into(), cancel)
+}
+
+/// The same for [`Source::public`]. All sources in the result are public too.
+pub fn inspect_public(url: &DownloadUrl, cancel: &CancelToken) -> Result<Found> {
+    inspect_source(Source::public(url.clone(), None), cancel)
+}
+
+fn inspect_source(source: Source, cancel: &CancelToken) -> Result<Found> {
     let mut command = yt_dlp::command();
     command.args(["--dump-single-json", "--flat-playlist"]);
     let mut json = None;
@@ -102,10 +110,15 @@ fn entry(playlist: &Source, json: &Value, position: u32) -> Entry {
         .filter(|_| is_link)
         .and_then(|url| DownloadUrl::parse(url).ok());
     let source = match own_url {
-        Some(url) => Source { url, item: None },
+        Some(url) => Source {
+            url,
+            item: None,
+            ..*playlist
+        },
         None => Source {
             url: playlist.url.clone(),
             item: Some(position),
+            ..*playlist
         },
     };
     Entry {
@@ -312,6 +325,7 @@ mod tests {
         Source {
             url: DownloadUrl::parse("https://example.com/list").unwrap(),
             item: None,
+            public_only: true,
         }
     }
 
@@ -390,6 +404,12 @@ mod tests {
             .iter()
             .map(|entry| (&*entry.title, entry.source.url.as_str(), entry.source.item))
             .collect();
+        assert!(
+            playlist
+                .entries
+                .iter()
+                .all(|entry| entry.source.public_only)
+        );
         assert_eq!(
             entries,
             [

@@ -17,7 +17,7 @@ use ciut_core::{
     CancelToken, Context, Destination, Error, EventKind, Job, Outcome, OutputFile, Queue, Task,
     download::{
         AudioFormat, Container, Download, DownloadError, DownloadUrl, Format, Found, Placement,
-        Source, Subtitles, inspect,
+        Source, Subtitles, inspect, inspect_public,
     },
 };
 
@@ -502,4 +502,19 @@ fn converts_and_compresses_the_download() {
         convert.job(file, Destination::BesideInput)
     });
     assert_eq!(audio, "mp3");
+}
+
+#[test]
+#[ignore = "needs yt-dlp and FFmpeg"]
+fn keeps_public_downloads_out_of_this_computer() {
+    let is_refused = |error: &Error| matches!(error, Error::Download(DownloadError::NotPublic));
+    let error = inspect_public(&url("/video.html"), &CancelToken::default()).unwrap_err();
+    assert!(is_refused(&error), "{error:?}");
+    let folder = tempfile::tempdir().unwrap();
+    let source = Source::public(url("/video.html"), None);
+    let (outcome, _) = download(Download::new(source, Format::default()), folder.path(), 101);
+    assert!(
+        matches!(&outcome, Outcome::Failed(error) if is_refused(error)),
+        "{outcome:?}"
+    );
 }
