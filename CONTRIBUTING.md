@@ -37,7 +37,9 @@ cargo test --workspace
   release package. Ciut calls the FFmpeg and yt-dlp that the user installed.
 - Check the license of each new dependency.
 - To update OpenTUI, change the version in `Cargo.toml` and the version and
-  checksums in `scripts/fetch-opentui.sh` together.
+  checksums in `scripts/fetch-opentui.sh`, and the version and commit in
+  `scripts/build-opentui.sh` together.
 
 The downloaded OpenTUI library contains FFmpeg (LGPL) and is for development
-only. Release builds must link a library built with `-Dvideo=false`.
+only. Release builds must link a library built with `-Dvideo=false`, which
+`bash scripts/build-opentui.sh` makes. It needs the Zig version that OpenTUI pins.
