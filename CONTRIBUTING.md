@@ -30,6 +30,13 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+CI does not run the download tests, because they need yt-dlp and FFmpeg. They use
+a server on your own computer:
+
+```sh
+cargo test -p ciut-core --test download -- --ignored
+```
+
 ## Rules
 
 - Never overwrite or lose the user's original file.

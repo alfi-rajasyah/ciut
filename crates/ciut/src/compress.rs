@@ -138,7 +138,7 @@ pub fn run(args: Args, config: &Config, log: &Log) -> ExitCode {
             continue;
         };
         match event.kind {
-            EventKind::Started => {}
+            EventKind::Started | EventKind::Speed(_) => {}
             EventKind::Progress(percent) => entry.percent = percent,
             EventKind::Warning(message) => entry.warnings.push(message),
             EventKind::Finished(outcome) => {
