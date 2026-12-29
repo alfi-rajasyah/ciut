@@ -30,11 +30,15 @@ pub(super) enum Program {
 }
 
 impl Program {
-    pub(super) fn command(self) -> Command {
-        let mut command = Command::new(match self {
+    fn name(self) -> &'static str {
+        match self {
             Self::Ffmpeg => "ffmpeg",
             Self::Ffprobe => "ffprobe",
-        });
+        }
+    }
+
+    pub(super) fn command(self) -> Command {
+        let mut command = Command::new(self.name());
         command.arg("-hide_banner");
         command
     }
@@ -103,11 +107,23 @@ fn out_time(line: &str) -> Option<f64> {
     Some(microseconds / 1e6)
 }
 
+/// Reads the version from the banner. It uses a library, because a development build of FFmpeg has
+/// no version number of its own.
+fn is_before_5_1(banner: &str) -> bool {
+    let version = banner.lines().find_map(|line| {
+        let (built, _) = line.trim().strip_prefix("libavcodec ")?.split_once('/')?;
+        let mut numbers = built.split('.').map(|number| number.trim().parse().ok());
+        Some((numbers.next()??, numbers.next()??))
+    });
+    version.is_some_and(|version: (u32, u32)| version < (59, 37))
+}
+
 /// The FFmpeg of the user, for one job.
 pub(super) struct Ffmpeg<'a> {
     cx: &'a Context<'a>,
     input: PathBuf,
     encoders: HashSet<String>,
+    keep_frame_times: [&'static str; 2],
     /// For files between two passes. It is also the working directory, so that options which
     /// cannot escape a path can use a plain file name.
     folder: TempDir,
@@ -135,10 +151,11 @@ pub(super) enum Sink<'a> {
 
 impl<'a> Ffmpeg<'a> {
     pub(super) fn new(cx: &'a Context<'a>, input: &Path) -> Result<Self> {
-        let mut command = Program::Ffmpeg.command();
+        // The banner has the version, so do not hide it.
+        let mut command = Command::new(Program::Ffmpeg.name());
         command.arg("-encoders");
         let mut encoders = HashSet::new();
-        start(cx, command, |line| {
+        let exit = start(cx, command, |line| {
             // Such as ` V....D libx264   description`.
             encoders.extend(line.split_whitespace().nth(1).map(str::to_owned));
         })?;
@@ -146,6 +163,11 @@ impl<'a> Ffmpeg<'a> {
             cx,
             input: std::path::absolute(input)?,
             encoders,
+            keep_frame_times: if is_before_5_1(&exit.stderr) {
+                ["-vsync", "vfr"]
+            } else {
+                ["-fps_mode:v", "vfr"]
+            },
             folder: tempfile::Builder::new().prefix("ciut-").tempdir()?,
         })
     }
@@ -161,6 +183,13 @@ impl<'a> Ffmpeg<'a> {
             .copied()
             .find(|name| self.encoders.contains(*name))
             .ok_or(Error::EncoderMissing(what))
+    }
+
+    /// Options that show each frame as long as in the input. Without them, FFmpeg repeats and drops
+    /// frames in some formats but not in others, so the second pass can get other frames than the
+    /// first pass, and an MP4 file of a screen recording can get hundreds of frames per second.
+    pub(super) fn keep_frame_times(&self) -> [&'static str; 2] {
+        self.keep_frame_times
     }
 
     /// The start of a command that reads the input, or only a part of it, given as start and
@@ -234,6 +263,25 @@ mod tests {
             "moov atom not found"
         );
         assert_eq!(reason(""), "FFmpeg gave no reason");
+    }
+
+    #[test]
+    fn reads_the_version() {
+        let banner =
+            |version| format!("ffmpeg version N-1\n  libavutil 1. 2. 3 / 1. 2. 3\n  {version}");
+        assert!(is_before_5_1(&banner(
+            "libavcodec     58.134.100 / 58.134.100"
+        )));
+        assert!(is_before_5_1(&banner(
+            "libavcodec     59. 18.100 / 59. 18.100"
+        )));
+        assert!(!is_before_5_1(&banner(
+            "libavcodec     59. 37.100 / 59. 37.100"
+        )));
+        assert!(!is_before_5_1(&banner(
+            "libavcodec     62. 11.100 / 62. 11.100"
+        )));
+        assert!(!is_before_5_1(""));
     }
 
     #[test]

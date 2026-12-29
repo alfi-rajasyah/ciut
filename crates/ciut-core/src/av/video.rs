@@ -421,6 +421,10 @@ impl Recipe<'_> {
             command.args(["-map", &format!("0:{}", track.index)]);
             command.args([&format!("-c:s:{number}"), codec]);
         }
+        if self.part.is_some() {
+            // A subtitle from before the start would move everything else to a later time.
+            command.args(["-copypriorss:s", "0"]);
+        }
         if self.format == VideoFormat::Mkv {
             // Fonts for the subtitles.
             command.args(["-map", "0:t?", "-c:t", "copy"]);
@@ -464,6 +468,7 @@ impl Recipe<'_> {
 
         let encoder = codec.encoder(ffmpeg)?;
         command.args(["-c:v", encoder]);
+        command.args(ffmpeg.keep_frame_times());
         command.args(match encoder {
             "libsvtav1" => ["-preset", "8"],
             "libaom-av1" => ["-cpu-used", "6"],
@@ -498,8 +503,12 @@ impl Recipe<'_> {
         let size = side.map_or((video.width, video.height), |side| scaled(video, side));
         // These color formats need an even width and height.
         let even = (even(size.0), even(size.1));
-        if even != (video.width, video.height) {
-            command.args(["-vf", &format!("scale={}:{}", even.0, even.1)]);
+        let scale =
+            (even != (video.width, video.height)).then(|| format!("scale={}:{}", even.0, even.1));
+        let deinterlace = video.deinterlace().map(str::to_owned);
+        let filters: Vec<_> = deinterlace.into_iter().chain(scale).collect();
+        if !filters.is_empty() {
+            command.args(["-vf", &filters.join(",")]);
         }
         Ok(())
     }
@@ -603,6 +612,7 @@ mod tests {
             fps: 30.0,
             more_than_8_bit: false,
             hdr: false,
+            interlaced: false,
         }
     }
 
