@@ -160,7 +160,9 @@ dependencies = [
 name = "ciut-tui"
 version = "0.0.0"
 dependencies = [
+ "ciut-core",
  "opentui",
+ "tempfile",
 ]
 
 [[package]]
