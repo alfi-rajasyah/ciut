@@ -5,9 +5,13 @@ use std::{
     sync::Arc,
 };
 
-use ciut_core::{Event, EventKind, Job, JobId, Log, Outcome, Queue};
+use ciut_core::{Error, Event, EventKind, Job, JobId, Log, Outcome, Queue, pdf::Password};
 
-use crate::{actions::Action, download::Request};
+use crate::{
+    actions::{Action, Options, Run},
+    browser::File,
+    download::Request,
+};
 
 pub enum State {
     Waiting,
@@ -21,7 +25,12 @@ pub enum State {
 
 /// What a job does.
 pub enum Work {
-    Run(Action),
+    Run {
+        action: Action,
+        run: Run,
+        files: Vec<File>,
+        options: Options,
+    },
     Download {
         request: Box<Request>,
         folder: PathBuf,
@@ -32,7 +41,7 @@ impl Work {
     /// The name in the log.
     fn id(&self) -> &'static str {
         match self {
-            Self::Run(action) => action.id(),
+            Self::Run { action, .. } => action.id(),
             Self::Download { .. } => "download",
         }
     }
@@ -53,7 +62,17 @@ impl Item {
     }
 
     pub fn is_compression(&self) -> bool {
-        matches!(self.work, Work::Run(action) if action.is_compression())
+        matches!(self.work, Work::Run { action, .. } if action.is_compression())
+    }
+
+    /// The job can run again with a password from the user.
+    pub fn needs_password(&self) -> bool {
+        matches!(
+            self.state,
+            State::Finished(Outcome::Failed(
+                Error::PasswordRequired | Error::WrongPassword
+            ))
+        )
     }
 
     /// A download that stopped continues where it was.
@@ -94,8 +113,23 @@ impl Jobs {
         }
     }
 
-    pub fn run(&mut self, action: Action, name: String, job: ciut_core::Result<Job>) {
-        self.submit(Work::Run(action), name, job);
+    /// Creates one job for each file, or one for all if the action joins them.
+    pub fn run(&mut self, action: Action, run: &Run, files: &[File], options: &Options) {
+        let size = if run.joins() { files.len().max(1) } else { 1 };
+        for files in files.chunks(size) {
+            let mut name = files[0].name();
+            if files.len() > 1 {
+                name.push_str(&format!(" + {}", files.len() - 1));
+            }
+            let job = run.job(files, options, None);
+            let work = Work::Run {
+                action,
+                run: run.clone(),
+                files: files.to_vec(),
+                options: options.clone(),
+            };
+            self.submit(work, name, job);
+        }
     }
 
     pub fn download(&mut self, request: Request, folder: PathBuf) {
@@ -113,12 +147,32 @@ impl Jobs {
             return;
         };
         if let Work::Download { request, folder } = &item.work {
-            let job = request.job(folder.clone());
-            let (id, state) = self.start(item.work.id(), job);
-            let item = &mut self.items[self.cursor];
-            (item.id, item.state) = (id, state);
-            item.warnings.clear();
+            self.restart_current(request.job(folder.clone()));
         }
+    }
+
+    /// Runs the job at the cursor again. The password is not kept.
+    pub fn use_password(&mut self, password: &str) {
+        let Some(item) = self.current().filter(|item| item.needs_password()) else {
+            return;
+        };
+        if let Work::Run {
+            run,
+            files,
+            options,
+            ..
+        } = &item.work
+        {
+            let password = Password::new(password);
+            self.restart_current(run.job(files, options, Some(&password)));
+        }
+    }
+
+    fn restart_current(&mut self, job: ciut_core::Result<Job>) {
+        let (id, state) = self.start(self.items[self.cursor].work.id(), job);
+        let item = &mut self.items[self.cursor];
+        (item.id, item.state) = (id, state);
+        item.warnings.clear();
     }
 
     fn start(&self, work: &'static str, job: ciut_core::Result<Job>) -> (Option<JobId>, State) {
