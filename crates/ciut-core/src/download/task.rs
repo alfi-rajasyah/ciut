@@ -9,6 +9,7 @@ use super::{
     Container, DownloadError, Source,
     folder::WorkFolder,
     inspect::{is_language, is_live, title},
+    public::limit_formats,
     yt_dlp,
 };
 use crate::{
@@ -106,8 +107,15 @@ impl Format {
         }
     }
 
-    fn arguments(self) -> Vec<String> {
+    fn arguments(self, public_only: bool) -> Vec<String> {
         let list = |arguments: &[&str]| arguments.iter().map(|&text| text.to_owned()).collect();
+        let limit = |selection: &str| {
+            if public_only {
+                limit_formats(selection)
+            } else {
+                selection.to_owned()
+            }
+        };
         match self {
             Self::Video {
                 container,
@@ -126,7 +134,7 @@ impl Format {
                 let extension = container.extension();
                 list(&[
                     "--format",
-                    select,
+                    &limit(select),
                     "--format-sort",
                     &format!("{resolution}{codecs}"),
                     "--merge-output-format",
@@ -144,7 +152,7 @@ impl Format {
                 };
                 list(&[
                     "--format",
-                    "ba/b",
+                    &limit("ba/b"),
                     "--format-sort",
                     codec,
                     "--extract-audio",
@@ -321,7 +329,7 @@ impl Download {
                 "--progress-template",
                 "download:[\"progress\",%(info.format_id)j,%(progress.{status,downloaded_bytes,total_bytes,total_bytes_estimate,speed,fragment_index,fragment_count})j]",
             ])
-            .args(self.format.arguments())
+            .args(self.format.arguments(self.source.public_only))
             .args(self.extra_arguments());
 
         let mut title = None;

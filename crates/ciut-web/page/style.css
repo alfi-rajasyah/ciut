@@ -119,6 +119,11 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0 }
 .field .check input { translate: 0 .2rem }
 .field small { display: block; color: var(--soft); font-size: .875rem; line-height: 1.4 }
 #actions { margin-bottom: .5rem }
+.field small { font-weight: 400 }
+/* Short choices share a line. */
+.short { display: flex; flex-wrap: wrap; column-gap: 1.25rem }
+.short .check { min-height: 2.25rem }
+.short legend { margin-bottom: .125rem }
 #problem { color: var(--red) }
 #problem:not(:empty) { margin-bottom: .75rem }
 #no-action:not(:empty) { margin: .5rem 0 1rem }
