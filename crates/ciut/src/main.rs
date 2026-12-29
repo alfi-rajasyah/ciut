@@ -9,6 +9,7 @@ mod password;
 mod pdf;
 mod quality;
 mod run;
+mod serve;
 
 use std::{panic, process::ExitCode, sync::Arc, thread};
 
@@ -67,6 +68,8 @@ enum Command {
     Audio(av::AudioArgs),
     /// Save video or audio from a web page. Uses your yt-dlp and FFmpeg.
     Download(download::Args),
+    /// Open Ciut as a web page on this computer.
+    Serve(serve::Args),
     /// Check the optional programs, or create a report for a bug.
     Doctor(doctor::Args),
 }
@@ -110,6 +113,7 @@ fn run(command: Option<Command>, log: Arc<Log>) -> Result<ExitCode, ConfigError>
         Some(Command::Gif(args)) => av::gif(args, &config?, &log),
         Some(Command::Audio(args)) => av::audio(args, &config?, &log),
         Some(Command::Download(args)) => download::run(args, &config?, &log),
+        Some(Command::Serve(args)) => serve::run(args, &config?, &log),
         // Must work with an invalid configuration, to help with exactly that.
         Some(Command::Doctor(args)) => doctor::run(args, &config, &log),
         None => match ciut_tui::run(config?, log) {
