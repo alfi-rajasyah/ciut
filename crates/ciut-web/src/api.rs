@@ -15,6 +15,7 @@ use axum::{
     },
     routing::{delete, get, post},
 };
+use ciut_core::pdf::Password;
 use futures_util::{StreamExt, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -86,6 +87,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/jobs/{id}", delete(remove_job))
         .route("/api/jobs/{id}/cancel", post(cancel_job))
         .route("/api/jobs/{id}/results/{index}", get(download))
+        .route("/api/jobs/{id}/results.zip", get(download_job))
         .route("/api/results.zip", get(download_all))
         .fallback(|| async { Refused::not_found() })
         .layer(middleware::from_fn_with_state(
@@ -140,7 +142,10 @@ async fn upload(
     }
     file.flush().await?;
     drop(file);
-    Ok(Json(json!({ "id": incoming.finish()? })))
+    let id = tokio::task::spawn_blocking(move || incoming.finish())
+        .await
+        .map_err(|_| ciut_core::Error::Crashed)??;
+    Ok(Json(json!({ "id": id })))
 }
 
 async fn remove_file(State(app): Shared, Path(id): Path<u64>) -> Result<StatusCode> {
@@ -150,13 +155,19 @@ async fn remove_file(State(app): Shared, Path(id): Path<u64>) -> Result<StatusCo
 
 #[derive(Deserialize)]
 struct NewJob {
-    file: u64,
+    files: Vec<u64>,
+    /// Opens protected PDFs.
+    password: Option<String>,
     #[serde(flatten)]
     action: Action,
 }
 
 async fn create_job(State(app): Shared, Json(new): Json<NewJob>) -> Result<Json<Value>> {
-    let id = app.create_job(new.file, &new.action)?;
+    let password = new
+        .password
+        .filter(|text| !text.is_empty())
+        .map(Password::new);
+    let id = app.create_job(new.files, &new.action, password)?;
     Ok(Json(json!({ "id": id })))
 }
 
@@ -202,14 +213,22 @@ async fn download(State(app): Shared, Path((id, index)): Path<(u64, usize)>) -> 
 }
 
 async fn download_all(State(app): Shared) -> Result<Response> {
-    let files = app.results();
+    archive("ciut.zip", app.results(None))
+}
+
+async fn download_job(State(app): Shared, Path(id): Path<u64>) -> Result<Response> {
+    let name = app.archive_name(id)?;
+    archive(&name, app.results(Some(id)))
+}
+
+fn archive(name: &str, files: Vec<(String, PathBuf)>) -> Result<Response> {
     if files.is_empty() {
         return Err(Refused::not_found());
     }
     Ok((
         [
             (CONTENT_TYPE, "application/zip".to_owned()),
-            (CONTENT_DISPOSITION, attachment("ciut.zip")),
+            (CONTENT_DISPOSITION, attachment(name)),
         ],
         zip::body(files),
     )

@@ -11,7 +11,9 @@ use std::{
 use axum::http::StatusCode;
 use ciut_core::{
     Destination, Error, Event, EventKind, FileKind, JobId, Language, Log, Outcome, Preset, Queue,
-    WebConfig, safe_stem,
+    WebConfig,
+    pdf::{Password, has_password, needs_password},
+    safe_stem,
 };
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -69,12 +71,37 @@ struct Upload {
     kind: FileKind,
     bytes: u64,
     added: Instant,
+    protection: Protection,
+}
+
+/// The password of a PDF.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Protection {
+    None,
+    /// It opens without a password, but limits printing or copying.
+    Limits,
+    Password,
+}
+
+impl Protection {
+    /// A damaged file has none, and the job then tells what is wrong.
+    fn of(kind: FileKind, path: &Path) -> Self {
+        if kind != FileKind::Pdf {
+            Self::None
+        } else if needs_password(path).unwrap_or(false) {
+            Self::Password
+        } else if has_password(path).unwrap_or(false) {
+            Self::Limits
+        } else {
+            Self::None
+        }
+    }
 }
 
 struct Job {
     queued: JobId,
-    /// `None` for a download.
-    file: Option<u64>,
+    /// Empty for a download.
+    files: Vec<u64>,
     /// The name of the file, which may be gone when the job is done, or the title of the video.
     name: String,
     action: &'static str,
@@ -86,6 +113,14 @@ struct Job {
     bytes: u64,
     /// Why the server cancelled it.
     over_limit: Option<Limit>,
+}
+
+impl Upload {
+    fn actions(&self) -> Vec<&'static str> {
+        let mut actions = Action::names_for(&self.path);
+        actions.retain(|action| *action != "unlock-pdf" || self.protection != Protection::None);
+        actions
+    }
 }
 
 enum Status {
@@ -134,7 +169,7 @@ impl State {
     fn is_in_use(&self, file: u64) -> bool {
         self.jobs
             .values()
-            .any(|job| job.file == Some(file) && !job.is_finished())
+            .any(|job| job.files.contains(&file) && !job.is_finished())
     }
 
     fn take_file(&mut self, id: u64) -> Option<PathBuf> {
@@ -281,7 +316,8 @@ impl App {
                     "name": file.name,
                     "kind": format!("{:?}", file.kind).to_lowercase(),
                     "bytes": file.bytes,
-                    "actions": Action::names_for(&file.path),
+                    "locked": file.protection == Protection::Password,
+                    "actions": file.actions(),
                 })
             })
             .collect();
@@ -364,21 +400,36 @@ impl App {
         Ok(())
     }
 
-    pub fn create_job(&self, file: u64, action: &Action) -> Result<u64> {
+    /// The first file gives the result its name.
+    pub fn create_job(
+        &self,
+        files: Vec<u64>,
+        action: &Action,
+        password: Option<Password>,
+    ) -> Result<u64> {
         let state = self.shared.lock();
-        let input = state.files.get(&file).ok_or_else(Refused::not_found)?;
-        let (name, path) = (input.name.clone(), input.path.clone());
-        self.submit(state, Some(file), name, action.id(), |folder| {
-            action.job(path, folder)
+        let inputs = files
+            .iter()
+            .map(|id| state.files.get(id))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(Refused::not_found)?;
+        let name = inputs.first().ok_or_else(Refused::not_found)?.name.clone();
+        let paths = inputs.iter().map(|file| file.path.clone()).collect();
+        self.submit(state, files, name, action.id(), |folder| {
+            action.job(paths, password, folder)
         })
     }
 
     pub fn create_download(&self, download: &NewDownload) -> Result<u64> {
         self.look_up()?;
         let title = download.title.chars().take(MAX_NAME_CHARS).collect();
-        self.submit(self.shared.lock(), None, title, "download", |folder| {
-            download.job(folder)
-        })
+        self.submit(
+            self.shared.lock(),
+            Vec::new(),
+            title,
+            "download",
+            |folder| download.job(folder),
+        )
     }
 
     /// Refuses if the owner of the server did not allow downloads.
@@ -395,7 +446,7 @@ impl App {
     fn submit(
         &self,
         mut state: MutexGuard<'_, State>,
-        file: Option<u64>,
+        files: Vec<u64>,
         name: String,
         action: &'static str,
         create: impl FnOnce(Destination) -> Result<ciut_core::Job>,
@@ -413,7 +464,7 @@ impl App {
         // The lock is still held, so the first event finds the job.
         let job = Job {
             queued: self.queue.submit(job),
-            file,
+            files,
             name,
             action,
             folder,
@@ -467,14 +518,25 @@ impl App {
         Ok((result.name.clone(), result.path.clone()))
     }
 
-    /// Names and paths of all results. Every name is different, also for systems that ignore
-    /// upper and lower case.
-    pub fn results(&self) -> Vec<(String, PathBuf)> {
+    pub fn archive_name(&self, job: u64) -> Result<String> {
+        let state = self.shared.lock();
+        let name = &state.jobs.get(&job).ok_or_else(Refused::not_found)?.name;
+        let stem = name
+            .rsplit_once('.')
+            .map_or(name.as_str(), |(stem, _)| stem);
+        Ok(format!("{}.zip", safe_stem(stem)))
+    }
+
+    /// Names and paths of all results, or only those of one job. Every name is different, also for
+    /// systems that ignore upper and lower case.
+    pub fn results(&self, job: Option<u64>) -> Vec<(String, PathBuf)> {
         let state = self.shared.lock();
         let mut taken = HashSet::new();
         state
             .jobs
-            .values()
+            .iter()
+            .filter(|(id, _)| job.is_none_or(|job| job == **id))
+            .map(|(_, job)| job)
             .flat_map(Job::results)
             .map(|result| {
                 let (stem, extension) = result.name.rsplit_once('.').unwrap_or((&result.name, ""));
@@ -579,9 +641,9 @@ fn take_expired(state: &mut State, now: Instant) -> Vec<PathBuf> {
 
 impl Job {
     fn result_name(&self, result: &Path) -> String {
-        match self.file {
-            Some(_) => name_after(&self.name, result),
-            None => {
+        match self.files.is_empty() {
+            false => name_after(&self.name, result),
+            true => {
                 let name = result.file_name().unwrap_or_default();
                 name.to_string_lossy().into_owned()
             }
@@ -591,7 +653,7 @@ impl Job {
     fn json(&self, id: u64) -> Value {
         let mut value = json!({
             "id": id,
-            "file": self.file,
+            "files": self.files,
             "name": self.name,
             "action": self.action,
             "warnings": self.warnings,
@@ -669,6 +731,7 @@ impl Incoming {
         Ok(())
     }
 
+    /// Reads the file, so do not call it on a thread of the server.
     pub fn finish(mut self) -> Result<u64> {
         if self.bytes == 0 {
             return Err(Refused::new(
@@ -677,6 +740,7 @@ impl Incoming {
                 "the file is empty",
             ));
         }
+        let protection = Protection::of(self.kind, &self.path);
         self.complete = true;
         self.app.shared.lock().files.insert(
             self.id,
@@ -686,6 +750,7 @@ impl Incoming {
                 kind: self.kind,
                 bytes: self.bytes,
                 added: Instant::now(),
+                protection,
             },
         );
         self.app.shared.notify();
@@ -732,6 +797,7 @@ mod tests {
                 kind: FileKind::Image,
                 bytes: 10,
                 added,
+                protection: Protection::None,
             };
             state.files.insert(id, file);
             state.upload_bytes += 10;
@@ -746,7 +812,7 @@ mod tests {
         .unwrap();
         let job = Job {
             queued: queue.submit(job),
-            file: Some(2),
+            files: vec![2],
             name: "a.jpg".into(),
             action: "compress",
             folder: "/tmp/job-3".into(),

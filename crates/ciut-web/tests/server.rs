@@ -100,7 +100,7 @@ impl Client {
 
     fn run(&self, file: u64, options: Value) -> (u16, Value) {
         let mut job = options;
-        job["file"] = file.into();
+        job["files"] = json!([file]);
         self.post("/api/jobs", job.to_string().as_bytes())
     }
 
