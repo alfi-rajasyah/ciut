@@ -159,8 +159,7 @@ impl Action {
     pub fn for_files(files: &[File]) -> Vec<Self> {
         Self::ALL
             .into_iter()
-            .filter(|action| files.len() >= action.min_files())
-            .filter(|action| files.iter().all(|file| action.supports(file)))
+            .filter(|action| action.supports_all(files))
             .collect()
     }
 
@@ -208,12 +207,30 @@ impl Action {
         }
     }
 
+    /// The name in a saved preset. Unlike [`Action::id`], it is different for each action.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::CompressToSize => "compress-to-size",
+            Self::CompressLossless => "compress-lossless",
+            Self::ConvertVideo => "convert-video",
+            Self::ConvertImage => "convert-image",
+            Self::KeepPages => "keep-pages",
+            Self::DeletePages => "delete-pages",
+            Self::RotatePages => "rotate-pages",
+            _ => self.id(),
+        }
+    }
+
     /// Whether a smaller result is the goal, so that the saved size means something.
     pub fn is_compression(self) -> bool {
         matches!(
             self,
             Self::Compress | Self::CompressToSize | Self::CompressLossless
         )
+    }
+
+    pub fn supports_all(self, files: &[File]) -> bool {
+        files.len() >= self.min_files() && files.iter().all(|file| self.supports(file))
     }
 
     fn supports(self, file: &File) -> bool {

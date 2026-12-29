@@ -1,12 +1,14 @@
 //! The commands that the user finds by typing a part of their name.
 
-use ciut_core::{Language, Preset, Theme};
+use ciut_core::{Language, Preset, SavedPreset, Theme};
 
-use crate::{actions::Action, text::Text};
+use crate::{actions::Action, params::preset_action, text::Text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Run(Action),
+    /// The position in the list of saved presets.
+    RunSaved(usize),
     UsePreset(Preset),
     Download,
     SelectAll,
@@ -26,10 +28,13 @@ pub enum Command {
 }
 
 impl Command {
-    fn all() -> impl Iterator<Item = Self> {
+    fn all(saved: &[SavedPreset]) -> impl Iterator<Item = Self> {
         let actions = Action::ALL.into_iter().map(Self::Run);
         let presets = Preset::ALL.into_iter().map(Self::UsePreset);
-        actions.chain(presets).chain([
+        let saved = (0..saved.len())
+            .filter(|&index| preset_action(&saved[index]).is_some())
+            .map(Self::RunSaved);
+        actions.chain(saved).chain(presets).chain([
             Self::Download,
             Self::SelectAll,
             Self::Unselect,
@@ -52,19 +57,20 @@ impl Command {
     }
 
     /// The commands whose name contains every typed word.
-    pub fn find(query: &str, text: &Text) -> Vec<Self> {
+    pub fn find(query: &str, text: &Text, saved: &[SavedPreset]) -> Vec<Self> {
         let query = query.to_lowercase();
-        Self::all()
+        Self::all(saved)
             .filter(|command| {
-                let name = command.name(text).to_lowercase();
+                let name = command.name(text, saved).to_lowercase();
                 query.split_whitespace().all(|word| name.contains(word))
             })
             .collect()
     }
 
-    pub fn name(self, text: &Text) -> String {
+    pub fn name(self, text: &Text, saved: &[SavedPreset]) -> String {
         match self {
             Self::Run(action) => action.name(text).into(),
+            Self::RunSaved(index) => saved[index].name.clone(),
             Self::UsePreset(preset) => {
                 let name = text.presets[preset as usize];
                 format!("{}: {name}", text.command_use_preset)
@@ -105,13 +111,16 @@ mod tests {
     #[test]
     fn finds_by_any_part_of_the_name() {
         assert_eq!(
-            Command::find("LIGHT theme", &ENGLISH),
+            Command::find("LIGHT theme", &ENGLISH, &[]),
             [Command::UseTheme(Theme::Light)]
         );
-        let bahasa = Command::find("bahasa indo", &ENGLISH);
+        let bahasa = Command::find("bahasa indo", &ENGLISH, &[]);
         assert_eq!(bahasa, [Command::UseLanguage(Language::Indonesian)]);
-        assert_eq!(Command::find("kompres", &INDONESIAN).len(), 3);
-        assert_eq!(Command::find("", &ENGLISH).len(), Command::all().count());
-        assert!(Command::find("nothing like this", &ENGLISH).is_empty());
+        assert_eq!(Command::find("kompres", &INDONESIAN, &[]).len(), 3);
+        assert_eq!(
+            Command::find("", &ENGLISH, &[]).len(),
+            Command::all(&[]).count()
+        );
+        assert!(Command::find("nothing like this", &ENGLISH, &[]).is_empty());
     }
 }

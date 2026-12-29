@@ -7,7 +7,7 @@ use std::{
 };
 
 use serde::{Deserialize, Deserializer, de::Error as _};
-use toml_edit::{DocumentMut, Value};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value};
 
 use crate::{Preset, parse_size, paths};
 
@@ -32,6 +32,8 @@ pub struct Config {
     pub language: Language,
     /// Settings of the web page, in the `[web]` table.
     pub web: WebConfig,
+    /// Actions that the user saved with their values.
+    pub saved_presets: Vec<SavedPreset>,
 }
 
 /// Limits that keep the web page from filling the disk or blocking the computer.
@@ -64,6 +66,18 @@ impl Default for WebConfig {
             job_minutes: NonZeroU32::new(30).expect("not zero"),
         }
     }
+}
+
+/// An action with its values, under a name that the user chose.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedPreset {
+    pub name: String,
+    /// The terminal UI ignores a preset with an action that it does not know.
+    pub action: String,
+    /// In the order of the dialog of the action.
+    #[serde(default)]
+    pub values: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -189,6 +203,9 @@ impl Config {
         if new.language != old.language {
             set(&mut document, "language", Some(new.language.name().into()));
         }
+        if new.saved_presets != old.saved_presets {
+            set_presets(&mut document, &old.saved_presets, &new.saved_presets);
+        }
 
         // Never save something that cannot be loaded, such as a relative folder.
         let text = document.to_string();
@@ -235,6 +252,28 @@ fn set(document: &mut DocumentMut, key: &str, value: Option<Value>) {
         *value.decor_mut() = old.decor().clone();
     }
     document[key] = value.into();
+}
+
+/// Writes the presets as `[[saved_presets]]`. Presets that stay keep their comments.
+fn set_presets(document: &mut DocumentMut, old: &[SavedPreset], new: &[SavedPreset]) {
+    let tables = document.remove("saved_presets");
+    let tables = tables.and_then(|item| item.into_array_of_tables().ok());
+    let mut result = ArrayOfTables::new();
+    for preset in new {
+        let kept = old.iter().position(|other| other == preset);
+        let kept = kept.and_then(|index| tables.as_ref()?.get(index).cloned());
+        result.push(kept.unwrap_or_else(|| {
+            let mut table = Table::new();
+            table["name"] = Item::Value(preset.name.as_str().into());
+            table["action"] = Item::Value(preset.action.as_str().into());
+            let values: Array = preset.values.iter().map(String::as_str).collect();
+            table["values"] = Item::Value(values.into());
+            table
+        }));
+    }
+    if !result.is_empty() {
+        document["saved_presets"] = Item::ArrayOfTables(result);
+    }
 }
 
 /// Replaces the file in one step, so a crash cannot leave half a file.
@@ -349,6 +388,37 @@ mod tests {
         );
         assert_eq!(Config::load_from(&path).unwrap(), config);
         assert_eq!(fs::read_dir(folder.path().join("new")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn update_adds_and_removes_presets() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("config.toml");
+        let preset = |name: &str| SavedPreset {
+            name: name.into(),
+            action: "resize".into(),
+            values: vec!["50%".into()],
+        };
+        let one = "[[saved_presets]]\nname = \"one\"\naction = \"resize\"\nvalues = [\"50%\"]\n";
+        let mine = "\n# mine\n[[saved_presets]]\nname = 'two' # keep\naction = \"resize\"\n\
+                    values = [\"50%\"]\n";
+        fs::write(&path, format!("jobs = 2\n\n{one}{mine}")).unwrap();
+
+        let config = Config::update_in(&path, |config| {
+            assert_eq!(config.saved_presets, [preset("one"), preset("two")]);
+            config.saved_presets.remove(0);
+            config.saved_presets.push(preset("a \"b\""));
+            config.theme = Theme::Light;
+        })
+        .unwrap();
+        assert_eq!(config.saved_presets, [preset("two"), preset("a \"b\"")]);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("jobs = 2\ntheme = \"light\"\n"), "{text}");
+        assert!(text.contains(mine), "{text}");
+
+        Config::update_in(&path, |config| config.saved_presets.clear()).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "jobs = 2\ntheme = \"light\"\n");
     }
 
     #[test]
