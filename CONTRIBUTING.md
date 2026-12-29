@@ -44,7 +44,9 @@ cargo test -p ciut-core --test download -- --ignored
 - Never log passwords, tokens, file contents, file names, or download URLs.
 - Do not bundle FFmpeg, yt-dlp, or Ghostscript. Their licenses do not fit the
   release package. Ciut calls the FFmpeg and yt-dlp that the user installed.
-- Check the license of each new dependency.
+- Dependencies need a license that `about.toml` accepts. CI checks this with
+  `bash scripts/licenses.sh --check`. If a crate bundles C or C++ code, also add
+  the license of that code to `scripts/licenses.sh`.
 - To update OpenTUI, change the version in `Cargo.toml` and the version and
   checksums in `scripts/fetch-opentui.sh`, and the version and commit in
   `scripts/build-opentui.sh` together.
