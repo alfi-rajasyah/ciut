@@ -385,7 +385,11 @@ pub static INDONESIAN: Text = Text {
 /// Details from an engine stay in English.
 fn error_in_indonesian(error: &Error) -> String {
     match error {
-        Error::EngineMissing(name) => format!("{name} belum terpasang"),
+        Error::EngineMissing(tool) => format!(
+            "{} belum terpasang. Cara memasang: {}",
+            tool.name(),
+            tool.install_hint()
+        ),
         Error::Unsupported => "jenis file ini tidak didukung".into(),
         Error::InvalidInput(detail) => format!("file rusak atau tidak valid: {detail}"),
         Error::NotAFile => "ini bukan file".into(),

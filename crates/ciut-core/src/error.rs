@@ -1,5 +1,7 @@
 use std::io;
 
+use crate::Tool;
+
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// Why a job did not produce a result.
@@ -11,8 +13,8 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub enum Error {
     #[error("cancelled")]
     Cancelled,
-    #[error("{0} is not installed")]
-    EngineMissing(&'static str),
+    #[error("{} is not installed. To install it: {}", .0.name(), .0.install_hint())]
+    EngineMissing(Tool),
     #[error("this file type is not supported")]
     Unsupported,
     #[error("the file is damaged or not valid: {0}")]

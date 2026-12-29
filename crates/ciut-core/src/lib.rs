@@ -16,6 +16,9 @@ mod mode;
 mod output;
 mod paths;
 mod preset;
+// The FFmpeg and yt-dlp engines will use this.
+#[allow(dead_code)]
+mod process;
 mod queue;
 mod size;
 
