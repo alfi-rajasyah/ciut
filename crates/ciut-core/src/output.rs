@@ -1,0 +1,423 @@
+use std::{
+    ffi::{OsStr, OsString},
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+};
+
+use tempfile::{NamedTempFile, TempPath};
+
+use crate::{Error, Result};
+
+/// Longest file name that common file systems accept.
+const MAX_NAME_BYTES: usize = 255;
+/// Room for a number such as `-1000` after the stem.
+const NUMBER_BYTES: usize = 5;
+const MAX_NUMBER: u32 = 9999;
+
+/// Where a job saves its result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Destination {
+    /// Next to the first input. A number is added if the name is taken.
+    BesideInput,
+    /// In this folder, which is created if needed. A number is added if the name is taken.
+    Folder(PathBuf),
+    /// Exactly this file. The job fails if it exists.
+    File(PathBuf),
+    /// Replaces the input. Only for one input and one output of the same type. The user
+    /// interface must get an explicit choice from the user first.
+    InPlace,
+}
+
+/// A saved result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Output {
+    pub path: PathBuf,
+    pub bytes: u64,
+}
+
+/// A result that is not saved yet. It is a temporary file in the destination folder, and
+/// dropping it deletes it.
+#[derive(Debug)]
+pub struct OutputFile {
+    file: File,
+    temp: TempPath,
+    target: Target,
+    mode: Option<u32>,
+}
+
+#[derive(Debug)]
+enum Target {
+    Numbered {
+        folder: PathBuf,
+        stem: OsString,
+        extension: String,
+    },
+    Exact(PathBuf),
+    Replace(PathBuf),
+}
+
+impl OutputFile {
+    /// The temporary path, for a program such as FFmpeg that writes the file itself. It has the
+    /// extension of the final file, and the file already exists.
+    pub fn path(&self) -> &Path {
+        &self.temp
+    }
+
+    /// Current size.
+    pub fn bytes(&self) -> io::Result<u64> {
+        // By path, because an external program may have replaced the file.
+        Ok(fs::metadata(&self.temp)?.len())
+    }
+
+    fn commit(self) -> Result<Output> {
+        let Self {
+            file,
+            mut temp,
+            target,
+            mode,
+        } = self;
+        drop(file);
+        // The content must be on disk before the name appears, or a power loss can leave an
+        // empty file where the original was. Windows needs write access to flush.
+        OpenOptions::new().write(true).open(&temp)?.sync_all()?;
+        set_mode(&temp, mode)?;
+        let bytes = fs::metadata(&temp)?.len();
+
+        let path = match target {
+            Target::Replace(path) => {
+                temp.persist(&path).map_err(|error| error.error)?;
+                path
+            }
+            Target::Exact(path) => {
+                if let Err((error, _)) = persist_new(temp, &path) {
+                    return Err(match error.kind() {
+                        io::ErrorKind::AlreadyExists => Error::OutputExists,
+                        _ => error.into(),
+                    });
+                }
+                path
+            }
+            Target::Numbered {
+                folder,
+                stem,
+                extension,
+            } => {
+                let mut number = 1;
+                loop {
+                    let path = folder.join(numbered_name(&stem, number, &extension));
+                    match persist_new(temp, &path) {
+                        Ok(()) => break path,
+                        Err((error, back))
+                            if error.kind() == io::ErrorKind::AlreadyExists
+                                && number < MAX_NUMBER =>
+                        {
+                            temp = back;
+                            number += 1;
+                        }
+                        Err((error, _)) => return Err(error.into()),
+                    }
+                }
+            }
+        };
+        Ok(Output { path, bytes })
+    }
+}
+
+impl Write for OutputFile {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.file.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl Read for OutputFile {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.file.read(buffer)
+    }
+}
+
+impl Seek for OutputFile {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.file.seek(position)
+    }
+}
+
+/// Saves all files or none of them.
+pub(crate) fn commit(files: Vec<OutputFile>) -> Result<Vec<Output>> {
+    let mut saved: Vec<Output> = Vec::with_capacity(files.len());
+    for file in files {
+        match file.commit() {
+            Ok(output) => saved.push(output),
+            Err(error) => {
+                // A replaced original is never in this list, because that is always one file.
+                for output in saved {
+                    let _ = fs::remove_file(output.path);
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(saved)
+}
+
+/// The checked destination of a running job.
+pub(crate) struct Plan {
+    place: Place,
+    mode: Option<u32>,
+}
+
+enum Place {
+    Folder(PathBuf),
+    File(PathBuf),
+    Replace(PathBuf),
+}
+
+impl Plan {
+    /// Fails early, so a long job does not end with an error that was already certain.
+    pub(crate) fn new(destination: &Destination, inputs: &[PathBuf]) -> Result<Self> {
+        let place = match destination {
+            Destination::BesideInput => {
+                let input = inputs
+                    .first()
+                    .ok_or_else(|| Error::InvalidOptions("choose an output folder".into()))?;
+                Place::Folder(folder_of(input))
+            }
+            Destination::Folder(folder) => Place::Folder(folder.clone()),
+            Destination::File(path) => {
+                // Not `exists`, which is false for a broken symbolic link.
+                if fs::symlink_metadata(path).is_ok() {
+                    return Err(Error::OutputExists);
+                }
+                Place::File(path.clone())
+            }
+            Destination::InPlace => match inputs {
+                // Replace the file behind a symbolic link, not the link.
+                [input] => Place::Replace(fs::canonicalize(input)?),
+                _ => {
+                    return Err(Error::InvalidOptions(
+                        "only a single file can be replaced".into(),
+                    ));
+                }
+            },
+        };
+        Ok(Self {
+            place,
+            mode: shared_mode(inputs)?,
+        })
+    }
+
+    pub(crate) fn create(
+        &self,
+        input: Option<&PathBuf>,
+        suffix: &str,
+        extension: &str,
+    ) -> Result<OutputFile> {
+        let stem = input.and_then(|path| path.file_stem()).unwrap_or_default();
+        let stem = if suffix.is_empty() {
+            stem.to_owned()
+        } else {
+            let room = MAX_NAME_BYTES - NUMBER_BYTES - suffix.len() - extension.len() - 2;
+            let mut name = shorten(stem, room);
+            name.push("-");
+            name.push(suffix);
+            name
+        };
+        self.open(stem, extension)
+    }
+
+    pub(crate) fn create_named(&self, stem: &str, extension: &str) -> Result<OutputFile> {
+        self.open(safe_stem(stem).into(), extension)
+    }
+
+    fn open(&self, stem: OsString, extension: &str) -> Result<OutputFile> {
+        let (folder, target) = match &self.place {
+            Place::Folder(folder) => (
+                folder.clone(),
+                Target::Numbered {
+                    folder: folder.clone(),
+                    stem: shorten(&stem, MAX_NAME_BYTES - NUMBER_BYTES - extension.len() - 1),
+                    extension: extension.to_owned(),
+                },
+            ),
+            Place::File(path) => (folder_of(path), Target::Exact(path.clone())),
+            Place::Replace(path) => {
+                let same_type = path
+                    .extension()
+                    .and_then(OsStr::to_str)
+                    .is_some_and(|current| same_extension(current, extension));
+                if !same_type {
+                    return Err(Error::InvalidOptions(
+                        "a file cannot be replaced by another file type".into(),
+                    ));
+                }
+                (folder_of(path), Target::Replace(path.clone()))
+            }
+        };
+        fs::create_dir_all(&folder)?;
+        let suffix = format!(".{extension}");
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".ciut-").suffix(&suffix);
+        // Without an input there is nothing to copy the permissions from, so use the defaults of
+        // the system. Otherwise the temporary file stays private until it is saved.
+        #[cfg(unix)]
+        if self.mode.is_none() {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o666));
+        }
+        let (file, temp) = NamedTempFile::into_parts(builder.tempfile_in(&folder)?);
+        Ok(OutputFile {
+            file,
+            temp,
+            target,
+            mode: self.mode,
+        })
+    }
+}
+
+fn folder_of(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_owned(),
+        _ => PathBuf::from("."),
+    }
+}
+
+fn same_extension(a: &str, b: &str) -> bool {
+    let normal = |text: &str| match text.to_ascii_lowercase().as_str() {
+        "jpeg" => "jpg".to_owned(),
+        "tiff" => "tif".to_owned(),
+        other => other.to_owned(),
+    };
+    normal(a) == normal(b)
+}
+
+fn numbered_name(stem: &OsStr, number: u32, extension: &str) -> OsString {
+    let mut name = stem.to_owned();
+    if number > 1 {
+        name.push(format!("-{number}"));
+    }
+    name.push(".");
+    name.push(extension);
+    name
+}
+
+/// Cuts a name that would be too long with its suffix. Names that are not Unicode stay as they
+/// are, because they cannot be cut safely.
+fn shorten(stem: &OsStr, max_bytes: usize) -> OsString {
+    match stem.to_str() {
+        Some(text) => text[..text.floor_char_boundary(max_bytes)].into(),
+        None => stem.to_owned(),
+    }
+}
+
+/// Makes a name from an untrusted source safe on all three operating systems.
+fn safe_stem(text: &str) -> String {
+    let replaced: String = text
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    // A leading dot hides the file. Windows drops dots and spaces at the end.
+    let trimmed = replaced.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    if trimmed.is_empty() {
+        return "file".into();
+    }
+    // Windows reserves these names, also when an extension follows.
+    let base = trimmed.split('.').next().unwrap_or_default().trim_end();
+    let base = base.to_ascii_uppercase();
+    let numbered_device = |prefix: &str| {
+        base.strip_prefix(prefix).is_some_and(|rest| {
+            matches!(
+                rest.chars().collect::<Vec<_>>()[..],
+                ['0'..='9' | '¹' | '²' | '³']
+            )
+        })
+    };
+    let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || numbered_device("COM")
+        || numbered_device("LPT");
+    if reserved {
+        format!("_{trimmed}")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Moves the file to `path` and never overwrites. Gives the file back if that fails.
+fn persist_new(temp: TempPath, path: &Path) -> std::result::Result<(), (io::Error, TempPath)> {
+    let error = match temp.persist_noclobber(path) {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+    if error.error.kind() == io::ErrorKind::AlreadyExists {
+        return Err((error.error, error.path));
+    }
+    // Some file systems, such as exFAT on a USB drive, cannot do this in one step. Reserve the
+    // name with an empty file and then replace that file.
+    if let Err(reserve) = File::create_new(path) {
+        return Err((reserve, error.path));
+    }
+    error.path.persist(path).map_err(|error| {
+        let _ = fs::remove_file(path);
+        (error.error, error.path)
+    })
+}
+
+/// The permissions that all inputs have in common, so a result is never easier to read than its
+/// source.
+#[cfg(unix)]
+fn shared_mode(inputs: &[PathBuf]) -> Result<Option<u32>> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut shared = None;
+    for input in inputs {
+        let mode = fs::metadata(input)?.permissions().mode() & 0o777;
+        shared = Some(shared.map_or(mode, |shared| shared & mode));
+    }
+    Ok(shared.map(|mode| mode | 0o600))
+}
+
+/// Windows applies the permissions of the folder.
+#[cfg(not(unix))]
+fn shared_mode(_: &[PathBuf]) -> Result<Option<u32>> {
+    Ok(None)
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: Option<u32>) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    match mode {
+        Some(mode) => fs::set_permissions(path, fs::Permissions::from_mode(mode)),
+        None => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+fn set_mode(_: &Path, _: Option<u32>) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn makes_untrusted_names_safe() {
+        assert_eq!(safe_stem("../../etc/passwd"), "_.._etc_passwd");
+        assert_eq!(safe_stem("C:\\a?.b"), "C__a_.b");
+        assert_eq!(safe_stem(" ... "), "file");
+        assert_eq!(safe_stem("con"), "_con");
+        assert_eq!(safe_stem("LPT1.x"), "_LPT1.x");
+        assert_eq!(safe_stem("Concert"), "Concert");
+    }
+
+    #[test]
+    fn shortens_at_a_character_boundary() {
+        assert_eq!(shorten(OsStr::new("aéé"), 4), "aé");
+    }
+}
