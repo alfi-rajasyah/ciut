@@ -40,7 +40,8 @@ pub struct Output {
 /// dropping it deletes it.
 #[derive(Debug)]
 pub struct OutputFile {
-    file: File,
+    /// `None` after [`Self::close`].
+    file: Option<File>,
     temp: TempPath,
     target: Target,
     mode: Option<u32>,
@@ -70,13 +71,29 @@ impl OutputFile {
         Ok(fs::metadata(&self.temp)?.len())
     }
 
+    /// Closes the file until something uses it. A job with many outputs needs this, because the
+    /// system limits the number of open files.
+    pub(crate) fn close(&mut self) {
+        self.file = None;
+    }
+
+    fn file(&mut self) -> io::Result<&mut File> {
+        if self.file.is_none() {
+            let file = OpenOptions::new().read(true).write(true).open(&self.temp)?;
+            self.file = Some(file);
+        }
+        self.file
+            .as_mut()
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+
     /// Moves the content of `path` here.
     pub(crate) fn take(&mut self, path: &Path) -> io::Result<()> {
         if fs::rename(path, &self.temp).is_ok() {
             return Ok(());
         }
         // Some versions of Windows cannot replace a file that is open.
-        io::copy(&mut File::open(path)?, &mut self.file)?;
+        io::copy(&mut File::open(path)?, self.file()?)?;
         fs::remove_file(path)
     }
 
@@ -136,23 +153,23 @@ impl OutputFile {
 
 impl Write for OutputFile {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.file.write(buffer)
+        self.file()?.write(buffer)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
+        self.file()?.flush()
     }
 }
 
 impl Read for OutputFile {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.file.read(buffer)
+        self.file()?.read(buffer)
     }
 }
 
 impl Seek for OutputFile {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-        self.file.seek(position)
+        self.file()?.seek(position)
     }
 }
 
@@ -292,7 +309,7 @@ impl Plan {
         }
         let (file, temp) = NamedTempFile::into_parts(builder.tempfile_in(&folder)?);
         Ok(OutputFile {
-            file,
+            file: Some(file),
             temp,
             target,
             mode: self.mode,

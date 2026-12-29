@@ -72,6 +72,19 @@ pub(super) fn analyze(cx: &Context<'_>, pdf: &QPdf) -> Result<Usage> {
     Ok(walker.usage)
 }
 
+/// All names in a content stream, or `None` if the end of the stream is damaged.
+pub(super) fn names(data: &[u8]) -> Option<HashSet<String>> {
+    let mut tokens = Tokens::new(data);
+    let names = tokens
+        .by_ref()
+        .filter_map(|token| match token {
+            Token::Name(name) => Some(name),
+            _ => None,
+        })
+        .collect();
+    (!tokens.broken).then_some(names)
+}
+
 struct Walker {
     usage: Usage,
     /// Images in a form XObject, at the scale of the form, by form and inherited resources.
