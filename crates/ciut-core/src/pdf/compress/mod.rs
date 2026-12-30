@@ -1,5 +1,5 @@
 mod bilevel;
-mod flate;
+pub(super) mod flate;
 mod font;
 mod image;
 
@@ -501,17 +501,7 @@ impl Repacked {
         let Some(object) = pdf.get_object_by_id(self.id, 0).and_then(as_stream) else {
             return;
         };
-        let params = match self.rows.filter(|_| self.packed.filtered) {
-            Some(rows) => pdf
-                .new_dictionary_from([
-                    ("/Predictor", pdf.new_integer(15)),
-                    ("/Columns", pdf.new_integer(rows.width as i64)),
-                    ("/Colors", pdf.new_integer(rows.channels as i64)),
-                ])
-                .into(),
-            None => pdf.new_null(),
-        };
-        object.replace_data(&self.packed.data, pdf.new_name("/FlateDecode"), params);
+        self.packed.store(pdf, &object, self.rows);
     }
 }
 

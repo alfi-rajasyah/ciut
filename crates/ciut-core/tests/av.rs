@@ -310,6 +310,54 @@ fn keeps_subtitles_and_all_audio_tracks() {
 }
 
 #[test]
+fn keeps_the_time_of_every_frame() {
+    let Some(folder) = Folder::new() else { return };
+    // The picture starts after the sound and has gaps, as in a screen recording.
+    let picture = format!("{PICTURE},select='lt(mod(n,7),4)',setpts=PTS+0.2/TB");
+    let input = folder.make("a.mkv", &[&picture, TONE], FAST_H264);
+    let frames = |path: &Path| probe(path)["streams"][0]["nb_frames"].clone();
+    let convert = |codec| {
+        let options = ConvertVideo {
+            format: VideoFormat::Mp4,
+            codec,
+        };
+        done(options.job(input.clone(), BESIDE))
+    };
+    let copy = convert(None);
+    assert_eq!(frames(&copy), "36");
+    assert_eq!(frames(&convert(Some(VideoCodec::H264))), "36");
+    for codec in [VideoCodec::H264, VideoCodec::H265] {
+        // Both passes must get the same frames.
+        let options = CompressVideo {
+            mode: target(size(&copy) / 4),
+            codec: Some(codec),
+        };
+        assert_eq!(frames(&done(options.job(copy.clone(), BESIDE))), "36");
+    }
+}
+
+#[test]
+fn a_subtitle_at_the_start_does_not_move_a_part() {
+    let Some(folder) = Folder::new() else { return };
+    let subtitle = folder.path("a.srt");
+    let text = "1\n00:00:00,100 --> 00:00:01,500\nHello\n\n2\n00:00:01,400 --> 00:00:01,600\nYou\n";
+    fs::write(&subtitle, text).unwrap();
+    let sources = [PICTURE, TONE, subtitle.to_str().unwrap()];
+    for (name, codec) in [("a.mkv", "srt"), ("b.mp4", "mov_text")] {
+        let mut options = FAST_H264.to_vec();
+        options.extend(["-map", "0", "-map", "1", "-map", "2", "-c:s", codec]);
+        let options = Trim {
+            range: range(1.0, 1.8),
+            fast: false,
+        }
+        .job(folder.make(name, &sources, &options), BESIDE);
+        let output = done(options);
+        assert_near(seconds(&output), 0.8);
+        assert_eq!(codecs(&output).len(), 3);
+    }
+}
+
+#[test]
 fn trims_exactly() {
     let Some(folder) = Folder::new() else { return };
     let input = folder.video("a.mp4");
@@ -470,6 +518,42 @@ fn makes_a_gif() {
     assert_eq!(info["streams"][0]["width"], 200);
     assert_eq!(info["streams"][0]["avg_frame_rate"], "10/1");
     assert_near(seconds(&output), 1.0);
+}
+
+#[test]
+fn makes_whole_frames_of_a_dvd() {
+    let Some(folder) = Folder::new() else { return };
+    let picture = "testsrc2=s=720x576:r=50:d=2,interlace,setsar=64/45";
+    let options = ["-c:v", "mpeg2video", "-q:v", "2", "-flags", "+ildct+ilme"];
+    let input = folder.make("a.mkv", &[picture], &options);
+    let interlaced_frames = |path: &Path| -> u32 {
+        let output = Command::new("ffmpeg")
+            .args(["-nostdin", "-hide_banner", "-i"])
+            .arg(path)
+            .args(["-vf", "idet", "-f", "null", "-"])
+            .output()
+            .unwrap();
+        // Such as `Multi frame detection: TFF:    50 BFF:     0 Progressive:     0`.
+        let log = String::from_utf8_lossy(&output.stderr).into_owned();
+        let line = log.lines().rfind(|line| line.contains("Multi frame"));
+        let words: Vec<_> = line.unwrap().split_whitespace().collect();
+        let after = |name| words.iter().position(|word| *word == name).unwrap() + 1;
+        words[after("TFF:")].parse::<u32>().unwrap() + words[after("BFF:")].parse::<u32>().unwrap()
+    };
+    assert!(interlaced_frames(&input) > 40);
+    let job = CompressVideo::default().job(input.clone(), BESIDE);
+    let output = done(job);
+    assert_eq!(interlaced_frames(&output), 0);
+    assert_eq!(probe(&output)["streams"][0]["display_aspect_ratio"], "16:9");
+
+    let options = ToGif {
+        range: TimeRange::default(),
+        width: 320,
+        fps: 10,
+    };
+    let info = probe(&done(options.job(input, BESIDE)));
+    assert_eq!(info["streams"][0]["width"], 320);
+    assert_eq!(info["streams"][0]["height"], 180);
 }
 
 #[test]

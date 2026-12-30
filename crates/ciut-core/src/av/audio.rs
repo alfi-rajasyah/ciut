@@ -271,7 +271,7 @@ impl Task for CompressAudio {
         let encode = |rate: f64| {
             let output = cx.create("compressed", extension)?;
             write(cx, &ffmpeg, &info, file, Sound::Encode(rate), None, &output)?;
-            Ok(output)
+            Ok::<_, Error>(output)
         };
 
         let highest = file.codec.rate(Preset::Light);
@@ -286,7 +286,11 @@ impl Task for CompressAudio {
                 // MP3 has no bitrates in between, and the next lower one would be tried twice.
                 let rate = f64::from(file.codec.allowed(rate));
                 let lowest = f64::from(file.codec.allowed(lowest));
-                fit(bytes, keep_smallest, rate, lowest, encode)?
+                fit(bytes, keep_smallest, rate, lowest, |rate| {
+                    let file = encode(rate)?;
+                    let bytes = file.bytes()?;
+                    Ok((file, bytes))
+                })?
             }
             // The file already fits, so only save space that costs no quality.
             Mode::Target { .. } | Mode::Lossless => encode(for_channels(track, highest))?,
