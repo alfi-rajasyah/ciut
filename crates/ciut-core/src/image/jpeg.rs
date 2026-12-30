@@ -16,13 +16,13 @@ pub(super) const SIGNATURE: &[u8] = b"\xff\xd8\xff";
 const MAX_SIDE: u32 = u16::MAX as u32;
 
 /// From this quality, colors keep the full resolution.
-const FULL_CHROMA_QUALITY: u8 = 80;
+pub(super) const FULL_CHROMA_QUALITY: u8 = 80;
 
 /// What a JPG file holds in addition to its pixels.
 #[derive(Clone, Default)]
 pub(super) struct Extras {
     /// Unit, horizontal density, and vertical density, as in the file.
-    density: Option<[u8; 5]>,
+    pub density: Option<[u8; 5]>,
     /// The kind and the content of each segment.
     metadata: Vec<(u8, Vec<u8>)>,
 }
@@ -204,6 +204,12 @@ pub(super) fn decode(data: &[u8]) -> Result<Picture> {
         jpeg: Some(header.extras),
         ..picture
     })
+}
+
+/// Whether Adobe software stored the opposite of the ink.
+pub(super) fn is_inverted_cmyk(data: &[u8]) -> Result<bool> {
+    let header = Header::read(data)?;
+    Ok(header.components == 4 && header.adobe)
 }
 
 /// The `image` crate converts CMYK to RGB without the color profile.

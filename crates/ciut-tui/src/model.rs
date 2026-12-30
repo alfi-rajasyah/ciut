@@ -5,6 +5,7 @@ use std::{io, path::PathBuf, sync::Arc};
 use ciut_core::{
     Config, ConfigError, Event, FileKind, Log, Preset, Queue, SavedPreset, Theme, ToolCheck,
     download::{DownloadUrl, Found},
+    pdf::Metadata,
 };
 use opentui::input::{KeyCode, KeyEvent};
 
@@ -588,7 +589,14 @@ impl Model {
     fn request_run_of(&mut self, action: Action) {
         if !Action::for_files(&self.targets()).contains(&action) {
             self.report_no_action();
-        } else if let Some(params) = Params::new(action, self.text) {
+        } else if let Some(mut params) = Params::new(action, self.text) {
+            // Of a locked file, or of several files, the dialog shows nothing.
+            if action == Action::EditMetadata
+                && let [file] = &self.targets()[..]
+                && let Ok(metadata) = Metadata::read(&file.path, None)
+            {
+                params.fill_metadata(metadata, self.text);
+            }
             self.overlay = Some(Overlay::Params(params));
         } else if let Ok(run) = action.run(&[], self.text) {
             self.confirm_run(action, run);

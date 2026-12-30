@@ -44,7 +44,9 @@ cargo test -p ciut-core --test download -- --ignored
 - Never log passwords, tokens, file contents, file names, or download URLs.
 - Do not bundle FFmpeg, yt-dlp, or Ghostscript. Their licenses do not fit the
   release package. Ciut calls the FFmpeg and yt-dlp that the user installed.
-- Check the license of each new dependency.
+- Dependencies need a license that `about.toml` accepts. CI checks this with
+  `bash scripts/licenses.sh --check`. If a crate bundles C or C++ code, also add
+  the license of that code to `scripts/licenses.sh`.
 - To update OpenTUI, change the version in `Cargo.toml` and the version and
   checksums in `scripts/fetch-opentui.sh`, and the version and commit in
   `scripts/build-opentui.sh` together.
@@ -52,3 +54,12 @@ cargo test -p ciut-core --test download -- --ignored
 The downloaded OpenTUI library contains FFmpeg (LGPL) and is for development
 only. Release builds must link a library built with `-Dvideo=false`, which
 `bash scripts/build-opentui.sh` makes. It needs the Zig version that OpenTUI pins.
+
+## Release
+
+1. Set the version in `Cargo.toml`, and run `cargo check` to update `Cargo.lock`.
+2. In `CHANGELOG.md`, rename `Unreleased` to the version, such as
+   `## [1.0.0] - 2027-01-31`.
+3. Merge this to `main`, then run the **Release** workflow by hand. It builds and
+   tests the packages, and publishes nothing.
+4. Push the tag, such as `v1.0.0`. The workflow then publishes the release.

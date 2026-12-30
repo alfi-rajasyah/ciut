@@ -31,6 +31,17 @@ pub(super) struct Video {
     pub fps: f64,
     pub more_than_8_bit: bool,
     pub hdr: bool,
+    /// Every frame holds two moments, as on DVDs and tapes.
+    pub interlaced: bool,
+}
+
+impl Video {
+    /// The filter that makes whole frames of an interlaced video. Modern codecs store whole
+    /// frames, so without it, moving things get stripes.
+    pub(super) fn deinterlace(&self) -> Option<&'static str> {
+        self.interlaced
+            .then_some("bwdif=mode=send_frame:deint=interlaced")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -162,6 +173,10 @@ fn video(stream: &Value, index: u64, codec: String) -> Video {
         hdr: matches!(
             stream["color_transfer"].as_str(),
             Some("smpte2084" | "arib-std-b67")
+        ),
+        interlaced: matches!(
+            stream["field_order"].as_str(),
+            Some("tt" | "bb" | "tb" | "bt")
         ),
     }
 }

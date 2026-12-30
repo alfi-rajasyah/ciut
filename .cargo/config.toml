@@ -1,3 +1,14 @@
 [env]
 OPENTUI_LIB_DIR = { value = "vendor/opentui-native", relative = true }
 OPENTUI_LIB_HINT = "run: bash scripts/fetch-opentui.sh"
+# The oldest macOS that OpenTUI supports.
+MACOSX_DEPLOYMENT_TARGET = "13.0"
+
+# Put the Visual C++ runtime in the .exe, because Windows does not include it.
+# The Universal CRT is part of Windows 10 and later, so that one stays a DLL.
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    "-Ctarget-feature=+crt-static",
+    "-Clink-arg=/NODEFAULTLIB:libucrt.lib",
+    "-Clink-arg=/DEFAULTLIB:ucrt.lib",
+]

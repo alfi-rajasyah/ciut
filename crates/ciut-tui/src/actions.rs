@@ -10,7 +10,10 @@ use ciut_core::{
     compress,
     image::{Edit, Format, Rotate},
     parse_size,
-    pdf::{self, Merge, Organize, PageRange, Pages, Password, Split, SplitBy},
+    pdf::{
+        self, EditMetadata, Merge, Organize, PageRange, Pages, Password, Protect, Split, SplitBy,
+        StripMetadata, Unlock,
+    },
 };
 
 use crate::{browser::File, params::Param, text::Text};
@@ -39,6 +42,9 @@ pub enum Action {
     KeepPages,
     DeletePages,
     RotatePages,
+    Protect,
+    Unlock,
+    EditMetadata,
 }
 
 #[derive(Clone)]
@@ -64,13 +70,24 @@ pub enum Run {
     MergePdf,
     SplitPdf(SplitBy),
     EditPages(pdf::Edit),
+    Protect(Protect),
+    Unlock(Unlock),
+    EditMetadata(EditMetadata),
+    /// Of images and PDFs.
+    StripMetadata,
 }
 
 impl Run {
     /// Whether the result can take the place of the original.
     pub fn can_replace(&self) -> bool {
         match self {
-            Self::Compress | Self::CompressWith(_) | Self::EditPages(_) => true,
+            Self::Compress
+            | Self::CompressWith(_)
+            | Self::EditPages(_)
+            | Self::Protect(_)
+            | Self::Unlock(_)
+            | Self::EditMetadata(_)
+            | Self::StripMetadata => true,
             Self::EditImage(edit) => edit.format.is_none(),
             _ => false,
         }
@@ -130,12 +147,31 @@ impl Run {
                 let edits = vec![edit];
                 Ok(Organize { edits, password }.job(input, destination))
             }
+            Self::Protect(task) => {
+                let current = password;
+                Ok(Protect { current, ..task }.job(input, destination))
+            }
+            // Another password, if the first one was wrong.
+            Self::Unlock(task) => Ok(password
+                .map_or(task, |password| Unlock { password })
+                .job(input, destination)),
+            Self::EditMetadata(task) => {
+                Ok(EditMetadata { password, ..task }.job(input, destination))
+            }
+            Self::StripMetadata if file.kind == FileKind::Pdf => {
+                Ok(StripMetadata { password }.job(input, destination))
+            }
+            Self::StripMetadata => Edit {
+                strip_metadata: true,
+                ..Edit::default()
+            }
+            .job(input, destination),
         }
     }
 }
 
 impl Action {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 20] = [
         Self::Compress,
         Self::CompressToSize,
         Self::CompressLossless,
@@ -153,6 +189,9 @@ impl Action {
         Self::KeepPages,
         Self::DeletePages,
         Self::RotatePages,
+        Self::Protect,
+        Self::Unlock,
+        Self::EditMetadata,
     ];
 
     /// The actions that work on every one of these files.
@@ -186,6 +225,9 @@ impl Action {
             Self::KeepPages => text.keep_pages,
             Self::DeletePages => text.delete_pages,
             Self::RotatePages => text.rotate_pages,
+            Self::Protect => text.protect,
+            Self::Unlock => text.unlock,
+            Self::EditMetadata => text.edit_metadata,
         }
     }
 
@@ -200,10 +242,13 @@ impl Action {
             Self::Resize => "resize",
             Self::Rotate => "rotate",
             Self::Crop => "crop",
-            Self::RemoveMetadata => "remove-metadata",
+            Self::RemoveMetadata => "strip",
             Self::MergePdf => "merge",
             Self::SplitPdf => "split",
             Self::KeepPages | Self::DeletePages | Self::RotatePages => "pages",
+            Self::Protect => "lock",
+            Self::Unlock => "unlock",
+            Self::EditMetadata => "metadata",
         }
     }
 
@@ -219,6 +264,11 @@ impl Action {
             Self::RotatePages => "rotate-pages",
             _ => self.id(),
         }
+    }
+
+    /// Whether the user can save the values as a preset. A password must never be in a file.
+    pub fn can_be_preset(self) -> bool {
+        !matches!(self, Self::Protect | Self::Unlock)
     }
 
     /// Whether a smaller result is the goal, so that the saved size means something.
@@ -254,7 +304,11 @@ impl Action {
             | Self::SplitPdf
             | Self::KeepPages
             | Self::DeletePages
-            | Self::RotatePages => file.kind == FileKind::Pdf,
+            | Self::RotatePages
+            | Self::Protect
+            | Self::Unlock
+            | Self::EditMetadata => file.kind == FileKind::Pdf,
+            Self::RemoveMetadata if file.kind == FileKind::Pdf => true,
             Self::ConvertVideo | Self::ToGif => file.kind == FileKind::Video,
             Self::Resize
             | Self::ConvertImage
@@ -286,6 +340,16 @@ impl Action {
                 Param::text(text.pages, text.all_pages_example),
                 Param::choice(text.direction, text.directions),
             ],
+            Self::Protect => vec![
+                Param::password(text.new_password, ""),
+                Param::password(text.repeat_password, ""),
+                Param::choice(text.allow, text.allow_choices),
+                Param::password(text.owner_password, text.owner_password_example),
+            ],
+            Self::Unlock => vec![Param::password(text.password, "")],
+            Self::EditMetadata => [text.title, text.author, text.subject, text.keywords]
+                .map(|label| Param::text(label, text.metadata_example))
+                .into(),
             Self::CompressToSize => vec![
                 Param::text(text.largest_size, "10 MB"),
                 Param::choice(text.if_too_large, text.if_too_large_choices),
@@ -359,10 +423,7 @@ impl Action {
                 crop: Some(compact(part).parse().map_err(|_| text.invalid_crop)?),
                 ..Edit::default()
             }),
-            (Self::RemoveMetadata, _) => Run::EditImage(Edit {
-                strip_metadata: true,
-                ..Edit::default()
-            }),
+            (Self::RemoveMetadata, _) => Run::StripMetadata,
             (Self::MergePdf, _) => Run::MergePdf,
             (Self::SplitPdf, [by, value]) => Run::SplitPdf(if by.index() == 0 {
                 let count = value.typed().parse().ok().filter(|count| *count > 0);
@@ -378,6 +439,46 @@ impl Action {
                     _ => pages(value, text)?,
                 };
                 Run::EditPages(pdf::Edit::Rotate(pages, [90, 270, 180][direction.index()]))
+            }
+            (Self::Protect, [password, repeated, allow, owner]) => {
+                if password.secret().is_empty() {
+                    return Err(text.no_password);
+                }
+                if password.secret() != repeated.secret() {
+                    return Err(text.different_passwords);
+                }
+                if password.secret() == owner.secret() {
+                    return Err(text.same_owner_password);
+                }
+                let owner = Some(owner.secret()).filter(|owner| !owner.is_empty());
+                Run::Protect(Protect {
+                    owner_password: owner.map(Password::new),
+                    allow_print: matches!(allow.index(), 0 | 1),
+                    allow_copy: matches!(allow.index(), 0 | 2),
+                    ..Protect::new(Password::new(password.secret()))
+                })
+            }
+            (Self::Unlock, [password]) => {
+                if password.secret().is_empty() {
+                    return Err(text.no_password);
+                }
+                Run::Unlock(Unlock {
+                    password: Password::new(password.secret()),
+                })
+            }
+            (Self::EditMetadata, [title, author, subject, keywords]) => {
+                let task = EditMetadata {
+                    title: title.changed(),
+                    author: author.changed(),
+                    subject: subject.changed(),
+                    keywords: keywords.changed(),
+                    password: None,
+                };
+                let values = [&task.title, &task.author, &task.subject, &task.keywords];
+                if values.iter().all(|value| value.is_none()) {
+                    return Err(text.nothing_changed);
+                }
+                Run::EditMetadata(task)
             }
             _ => Run::Compress,
         })
@@ -430,7 +531,7 @@ mod tests {
                 for param in &mut params {
                     if let Value::Text { line, .. } = &mut param.value {
                         line.insert(match param.label {
-                            label if label == text.end => "2",
+                            label if label == text.end || label == text.owner_password => "2",
                             label if label == text.keep => "16:9",
                             _ => "1",
                         });
