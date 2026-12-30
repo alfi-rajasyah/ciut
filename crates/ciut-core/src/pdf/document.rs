@@ -145,9 +145,11 @@ pub(super) fn writer(pdf: &QPdf) -> QPdfWriter {
 pub(super) fn write(
     cx: &Context<'_>,
     writer: &QPdfWriter,
-    output: OutputFile,
+    mut output: OutputFile,
 ) -> Result<OutputFile> {
     cx.check_cancelled()?;
+    // On Windows, qpdf cannot open a file that is already open for writing.
+    output.close();
     writer.write(output.path()).map_err(error)?;
     cx.check_cancelled()?;
     Ok(output)
