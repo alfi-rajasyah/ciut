@@ -53,7 +53,7 @@ crate() {
     head -n 1 | xargs dirname
 }
 
-# Adds the license files of C and C++ code that a crate bundles. cargo-about
+# Adds the license files of C and C++ code or data that a crate bundles. cargo-about
 # reads only the license of the crate itself.
 bundled() {
   local title=$1 folder=$2 file
@@ -69,6 +69,8 @@ qpdf=$(crate qpdf-sys)
 libwebp=$(crate libwebp-sys)
 libdeflate=$(crate libdeflate-sys)
 mozjpeg=$(crate mozjpeg-rs)
+fonts=$(crate hayro-font)
+cmaps=$(crate hayro-cmap)
 
 {
   cat << 'EOF'
@@ -86,6 +88,8 @@ EOF
   bundled "libwebp" "$libwebp/vendor" COPYING PATENTS
   bundled "libdeflate" "$libdeflate/libdeflate" COPYING
   bundled "mozjpeg and libjpeg-turbo, ported to Rust" "$mozjpeg" THIRD-PARTY-LICENSES
+  bundled "Fonts from PDFium" "$fonts/assets" LICENSE_FOXIT
+  bundled "Character maps from Adobe" "$cmaps/assets" LICENSE.txt
   bundled "OpenTUI native library, without FFmpeg" . "$opentui"
   cat target/crate-licenses
 } > "$output.part"

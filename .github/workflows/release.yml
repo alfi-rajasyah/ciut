@@ -17,6 +17,7 @@ env:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         include:
           # An old Linux, so that Ciut also runs on systems with an old glibc.

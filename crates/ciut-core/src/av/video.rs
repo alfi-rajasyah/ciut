@@ -137,7 +137,9 @@ impl VideoFormat {
     fn can_encode(self, codec: VideoCodec) -> bool {
         match self {
             Self::WebM => codec == VideoCodec::Av1,
-            _ => true,
+            // FFmpeg refuses it, and some versions then never end.
+            Self::Mov => codec != VideoCodec::Av1,
+            Self::Mp4 | Self::Mkv => true,
         }
     }
 
@@ -276,7 +278,7 @@ impl Task for CompressVideo {
                 part: None,
             };
             recipe.write(&ffmpeg, &output)?;
-            Ok(output)
+            Ok::<_, Error>(output)
         };
 
         let output = match self.mode {
@@ -298,7 +300,9 @@ impl Task for CompressVideo {
                     lowest,
                     |rate| {
                         let side = side_for(codec, video, rate);
-                        write(Picture::Rate(codec, rate, side), Sound::AtMost(stereo))
+                        let file = write(Picture::Rate(codec, rate, side), Sound::AtMost(stereo))?;
+                        let bytes = file.bytes()?;
+                        Ok((file, bytes))
                     },
                 )?
             }
@@ -364,10 +368,17 @@ pub(super) fn choose_codec(
     let codec = match wanted {
         Some(codec) => codec,
         None if format == VideoFormat::WebM => VideoCodec::Av1,
-        None => VideoCodec::after(video),
+        None => match VideoCodec::after(video) {
+            codec if format.can_encode(codec) => codec,
+            _ => VideoCodec::H265,
+        },
     };
     if !format.can_encode(codec) {
-        return Err(Error::InvalidOptions("WebM needs the AV1 codec".into()));
+        let reason = match format {
+            VideoFormat::WebM => "WebM needs the AV1 codec",
+            _ => "MOV cannot hold AV1, use H.264 or H.265",
+        };
+        return Err(Error::InvalidOptions(reason.into()));
     }
     if video.hdr && codec == VideoCodec::H264 {
         return Err(Error::InvalidOptions(
@@ -421,6 +432,10 @@ impl Recipe<'_> {
             command.args(["-map", &format!("0:{}", track.index)]);
             command.args([&format!("-c:s:{number}"), codec]);
         }
+        if self.part.is_some() {
+            // A subtitle from before the start would move everything else to a later time.
+            command.args(["-copypriorss:s", "0"]);
+        }
         if self.format == VideoFormat::Mkv {
             // Fonts for the subtitles.
             command.args(["-map", "0:t?", "-c:t", "copy"]);
@@ -464,6 +479,7 @@ impl Recipe<'_> {
 
         let encoder = codec.encoder(ffmpeg)?;
         command.args(["-c:v", encoder]);
+        command.args(ffmpeg.keep_frame_times());
         command.args(match encoder {
             "libsvtav1" => ["-preset", "8"],
             "libaom-av1" => ["-cpu-used", "6"],
@@ -498,8 +514,12 @@ impl Recipe<'_> {
         let size = side.map_or((video.width, video.height), |side| scaled(video, side));
         // These color formats need an even width and height.
         let even = (even(size.0), even(size.1));
-        if even != (video.width, video.height) {
-            command.args(["-vf", &format!("scale={}:{}", even.0, even.1)]);
+        let scale =
+            (even != (video.width, video.height)).then(|| format!("scale={}:{}", even.0, even.1));
+        let deinterlace = video.deinterlace().map(str::to_owned);
+        let filters: Vec<_> = deinterlace.into_iter().chain(scale).collect();
+        if !filters.is_empty() {
+            command.args(["-vf", &filters.join(",")]);
         }
         Ok(())
     }
@@ -603,6 +623,7 @@ mod tests {
             fps: 30.0,
             more_than_8_bit: false,
             hdr: false,
+            interlaced: false,
         }
     }
 
@@ -628,5 +649,7 @@ mod tests {
         video.codec = "vp9".into();
         assert_eq!(codec(&video, VideoFormat::Mkv), VideoCodec::Av1);
         assert!(choose_codec(&video, VideoFormat::WebM, Some(VideoCodec::H265)).is_err());
+        assert!(choose_codec(&video, VideoFormat::Mov, Some(VideoCodec::Av1)).is_err());
+        assert_eq!(codec(&video, VideoFormat::Mov), VideoCodec::H265);
     }
 }
