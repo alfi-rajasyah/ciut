@@ -448,7 +448,7 @@ impl Model {
         }
     }
 
-    fn reload(&mut self) {
+    pub fn reload(&mut self) {
         let result = self.browser.reload();
         self.report(result);
     }
@@ -528,9 +528,14 @@ impl Model {
                 let result = self.browser.open(path.clone());
                 self.report(result);
             }
-            Some(Entry::Document { path, .. }) => (self.read_document)(path.clone()),
+            Some(Entry::Document { path, .. }) => self.read(path.clone()),
             _ => self.view_current(),
         }
+    }
+
+    /// Reads a Markdown file and opens it, or updates the open page.
+    pub fn read(&self, path: PathBuf) {
+        (self.read_document)(path);
     }
 
     pub fn cannot_read(&mut self, path: &Path, problem: &Problem) {

@@ -22,6 +22,7 @@ mod preset;
 mod process;
 mod queue;
 mod size;
+mod text_file;
 
 pub use compress::compress;
 pub use config::{Config, ConfigError, Language, SavedPreset, Theme, WebConfig};
@@ -36,3 +37,4 @@ pub use paths::config_file;
 pub use preset::Preset;
 pub use queue::{Event, EventKind, JobId, Queue};
 pub use size::{ParseSizeError, format_size, parse_size};
+pub use text_file::TextFile;

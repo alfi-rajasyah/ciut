@@ -27,15 +27,14 @@ use std::{
 };
 
 use ciut_core::{
-    CancelToken, Config, Event, Log, Queue, Theme,
+    CancelToken, Config, Event, Log, Queue, TextFile, Theme,
     download::{DownloadUrl, Found, inspect},
 };
-use opentui::prelude::{App, AppOptions, Container, Custom, KeyCode, ScrollAction, Widget};
+use opentui::prelude::{App, AppOptions, Container, Custom, Cx, KeyEvent, Widget};
 
 use crate::{
-    document::{Document, Page, Problem},
+    document::{Leave, Page, Problem, Step},
     download::{LookUp, Lookup},
-    line_edit::command_key,
     model::{Model, ReadDocument, Setup, View},
     view::{Screen, ToolsChecked, app_theme},
 };
@@ -131,7 +130,7 @@ fn view(app: &App, open: fn(&Path) -> io::Result<()>) -> View {
 }
 
 /// What is in a Markdown file, or why Ciut cannot show it.
-struct DocumentRead(PathBuf, Result<Document, Problem>);
+struct DocumentRead(PathBuf, Cell<Option<Result<TextFile, Problem>>>);
 
 /// Reads a Markdown file on another thread, because the file can be on a slow drive.
 fn read_document(app: &App) -> ReadDocument {
@@ -139,50 +138,152 @@ fn read_document(app: &App) -> ReadDocument {
     Box::new(move |path| {
         let proxy = proxy.clone();
         thread::spawn(move || {
-            let result = Document::read(&path);
+            let result = document::read(&path);
             // The send fails once the app has quit.
-            let _ = proxy.send(DocumentRead(path, result));
+            let _ = proxy.send(DocumentRead(path, Cell::new(Some(result))));
         });
     })
 }
 
-/// The page over the screen, if there is one.
-type OpenPage = Rc<RefCell<Option<Page>>>;
+/// The Markdown file with its new content, or why it is still the old one.
+struct DocumentSaved(Cell<Option<ciut_core::Result<TextFile>>>);
 
-fn open_page(app: &App, screen: &Custom<Screen>, open: &OpenPage, document: &Document) {
-    // The user can press Enter again before the page opens.
-    if open.borrow().is_some() {
-        return;
+/// The page over the screen, if there is one.
+#[derive(Clone)]
+struct Pages {
+    screen: Custom<Screen>,
+    open: Rc<RefCell<Option<Page>>>,
+}
+
+impl Pages {
+    fn read(&self, cx: &mut Cx<'_>, path: &Path, result: Result<TextFile, Problem>) {
+        let open = self.open.borrow();
+        if let Err(problem) = &result {
+            let screen = &self.screen;
+            screen.update(|screen| screen.model.cannot_read(path, problem));
+        }
+        match (&*open, result) {
+            (Some(page), result) => {
+                // The user can press Enter again before the page opens.
+                if page.is_busy() {
+                    let step = page.reloaded(result.ok());
+                    self.show_notice(page);
+                    drop(open);
+                    self.follow(cx, step);
+                }
+            }
+            (None, Ok(file)) => {
+                drop(open);
+                self.open(cx.app(), file);
+            }
+            (None, Err(_)) => {}
+        }
     }
-    let page = screen.with(|screen| {
-        let model = &screen.model;
-        Page::new(app, document, model.text, model.theme)
-    });
-    page.scroll.bind("space", ScrollAction::PageDown).on_key({
-        let (screen, open) = (screen.clone(), open.clone());
-        move |cx, key| {
-            if matches!(command_key(key), KeyCode::Escape | KeyCode::Char('q')) {
-                let page = open.borrow_mut().take();
+
+    fn open(&self, app: &App, file: TextFile) {
+        let page = self.screen.with(|screen| {
+            let model = &screen.model;
+            Page::new(app, file, model.text, model.theme)
+        });
+        let on_key = {
+            let pages = self.clone();
+            move |cx: &mut Cx<'_>, key: &KeyEvent| pages.key(cx, key)
+        };
+        page.reader.on_key(on_key.clone());
+        page.editor
+            .on_key(on_key)
+            .on_paste({
+                let pages = self.clone();
+                move |cx, _| {
+                    if !pages.open.borrow().as_ref().is_some_and(Page::takes_paste) {
+                        cx.prevent_default();
+                    }
+                }
+            })
+            .on_change({
+                let pages = self.clone();
+                move |_, _| {
+                    if let Some(page) = &*pages.open.borrow() {
+                        page.refresh();
+                    }
+                }
+            });
+        self.screen.visible(false);
+        page.open(app);
+        *self.open.borrow_mut() = Some(page);
+    }
+
+    fn key(&self, cx: &mut Cx<'_>, key: &KeyEvent) {
+        let step = match &*self.open.borrow() {
+            Some(page) => page.key(key),
+            None => return,
+        };
+        self.screen.update(|screen| screen.model.notice = None);
+        if !matches!(step, Step::Pass) {
+            cx.prevent_default();
+            cx.stop_propagation();
+            self.follow(cx, step);
+        }
+    }
+
+    fn follow(&self, cx: &mut Cx<'_>, step: Step) {
+        match step {
+            Step::Pass | Step::Stay | Step::CannotEdit => {}
+            Step::Leave(Leave::Quit) => cx.quit(),
+            Step::Leave(Leave::Close) => {
+                let page = self.open.borrow_mut().take();
                 if let Some(page) = page {
                     page.close();
-                    screen.update(|screen| screen.model.notice = None);
-                    screen.visible(true).focus();
                 }
-                cx.prevent_default();
-            } else if let Some(page) = &*open.borrow() {
-                screen.update(|screen| {
+                self.screen.update(|screen| {
                     screen.model.notice = None;
-                    if command_key(key) == KeyCode::Char('v') {
-                        screen.model.view(page.path.clone());
-                    }
-                    page.show_notice(screen.model.notice.as_ref());
+                    // The size of the file can be new.
+                    screen.model.reload();
+                });
+                self.screen.visible(true).focus();
+            }
+            Step::View => {
+                if let Some(page) = &*self.open.borrow() {
+                    self.screen.update(|screen| screen.model.view(page.path()));
+                    self.show_notice(page);
+                }
+            }
+            Step::Save {
+                mut file,
+                text,
+                overwrite,
+            } => {
+                let proxy = cx.app().proxy();
+                thread::spawn(move || {
+                    let result = file.save(&text, overwrite).map(|()| file);
+                    // The send fails once the app has quit.
+                    let _ = proxy.send(DocumentSaved(Cell::new(Some(result))));
                 });
             }
+            Step::Reload => {
+                if let Some(page) = &*self.open.borrow() {
+                    self.screen.with(|screen| screen.model.read(page.path()));
+                }
+            }
         }
-    });
-    screen.visible(false);
-    page.open(app);
-    *open.borrow_mut() = Some(page);
+    }
+
+    fn saved(&self, cx: &mut Cx<'_>, result: ciut_core::Result<TextFile>) {
+        let step = match &*self.open.borrow() {
+            Some(page) => page.saved(result),
+            None => return,
+        };
+        self.follow(cx, step);
+    }
+
+    /// Shows the notice of the model, which the page covers.
+    fn show_notice(&self, page: &Page) {
+        self.screen.with(|screen| {
+            if let Some(notice) = &screen.model.notice {
+                page.show_notice(notice);
+            }
+        });
+    }
 }
 
 fn build(app: &App, setup: Setup) -> std::io::Result<Custom<Screen>> {
@@ -191,7 +292,10 @@ fn build(app: &App, setup: Setup) -> std::io::Result<Custom<Screen>> {
         .focusable(true);
     app.root().add(&screen);
     screen.focus();
-    let open = OpenPage::default();
+    let pages = Pages {
+        screen: screen.clone(),
+        open: Rc::default(),
+    };
     app.on_message::<Message>({
         let screen = screen.clone();
         move |_, Message(event)| {
@@ -207,24 +311,25 @@ fn build(app: &App, setup: Setup) -> std::io::Result<Custom<Screen>> {
         }
     });
     app.on_message::<CannotView>({
-        let screen = screen.clone();
-        let open = open.clone();
+        let pages = pages.clone();
         move |_, CannotView| {
-            screen.update(|screen| {
-                screen.model.cannot_view();
-                if let Some(page) = &*open.borrow() {
-                    page.show_notice(screen.model.notice.as_ref());
-                }
-            });
+            pages.screen.update(|screen| screen.model.cannot_view());
+            if let Some(page) = &*pages.open.borrow() {
+                pages.show_notice(page);
+            }
         }
     });
     app.on_message::<DocumentRead>({
-        let screen = screen.clone();
-        move |cx, DocumentRead(path, result)| match result {
-            Ok(document) => open_page(cx.app(), &screen, &open, document),
-            Err(problem) => {
-                screen.update(|screen| screen.model.cannot_read(path, problem));
+        let pages = pages.clone();
+        move |cx, DocumentRead(path, result)| {
+            if let Some(result) = result.take() {
+                pages.read(cx, path, result);
             }
+        }
+    });
+    app.on_message::<DocumentSaved>(move |cx, DocumentSaved(result)| {
+        if let Some(result) = result.take() {
+            pages.saved(cx, result);
         }
     });
     app.on_message::<LookedUp>({
@@ -753,6 +858,116 @@ mod tests {
             fs::read(folder.path().join("a.md")).unwrap(),
             text.as_bytes()
         );
+    }
+
+    #[test]
+    fn edits_and_saves_a_markdown_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.md");
+        fs::write(&path, "# Notes\r\n- one\r\n").unwrap();
+        let app = start(folder.path());
+        app.press("enter");
+        wait_for(&app, "e edit");
+        app.press("e");
+        shows(&app, &["# Notes", "Ctrl+S save"]);
+        assert!(!app.text().contains("not saved"));
+        app.press("end");
+        app.type_text(" vq");
+        app.press("enter");
+        app.press("tab");
+        app.paste("y\nn");
+        shows(&app, &["a.md (not saved)", "# Notes vq", "    y"]);
+        app.press("ctrl+z");
+        assert!(!app.text().contains("    y"));
+        app.press("ctrl+y");
+        shows(&app, &["    y"]);
+
+        // The page shows the text before it is saved.
+        app.press("escape");
+        shows(&app, &["a.md (not saved)", "Notes vq", "e edit"]);
+        assert!(!app.text().contains("# Notes"));
+        // A click must not take the keyboard away.
+        app.click(3, 0);
+        app.click(3, 23);
+        app.press("escape");
+        shows(&app, &["Save your changes?", "n drop them"]);
+        app.press("x");
+        app.paste("n");
+        shows(&app, &["Save your changes?"]);
+        app.press("escape");
+        shows(&app, &["e edit"]);
+        app.press("ctrl+c");
+        shows(&app, &["Save your changes?"]);
+        app.press("escape");
+        assert_eq!(fs::read(&path).unwrap(), b"# Notes\r\n- one\r\n");
+
+        app.press("ctrl+s");
+        wait_for(&app, "Saved.");
+        assert!(!app.text().contains("not saved"));
+        let saved = b"# Notes vq\r\n    y\r\nn\r\n- one\r\n";
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        app.press("escape");
+        shows(&app, &["Select files, then", "29 B"]);
+
+        // Dropped changes never reach the file.
+        app.press("enter");
+        wait_for(&app, "e edit");
+        app.press("E");
+        app.type_text("lost");
+        app.press("escape");
+        app.press("q");
+        app.press("n");
+        shows(&app, &["Select files, then"]);
+        assert_eq!(fs::read(&path).unwrap(), saved);
+    }
+
+    #[test]
+    fn notices_changes_outside_ciut() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.md");
+        fs::write(&path, "one").unwrap();
+        let app = start(folder.path());
+        app.press("enter");
+        wait_for(&app, "e edit");
+        app.press("e");
+        app.type_text("mine ");
+        fs::write(&path, "theirs").unwrap();
+        app.press("ctrl+s");
+        wait_for(&app, "Changed outside Ciut.");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "theirs");
+        app.press("escape");
+        shows(&app, &["mine one", "Ctrl+S save"]);
+        app.press("ctrl+s");
+        wait_for(&app, "Changed outside Ciut.");
+        app.press("d");
+        wait_for(&app, "theirs");
+        shows(&app, &["e edit"]);
+        assert!(!app.text().contains("not saved"));
+
+        app.press("e");
+        app.type_text("mine and ");
+        fs::remove_file(&path).unwrap();
+        app.press("escape");
+        app.press("escape");
+        app.press("y");
+        wait_for(&app, "Changed outside Ciut.");
+        app.press("o");
+        // It closes, because the user wanted to leave.
+        wait_for(&app, "Select files, then");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "mine and theirs");
+    }
+
+    #[test]
+    fn only_shows_a_file_that_is_not_utf8() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("a.md"), b"caf\xe9").unwrap();
+        let app = start(folder.path());
+        app.press("enter");
+        wait_for(&app, "e edit");
+        app.press("e");
+        shows(&app, &["This file is not UTF-8 text", "caf"]);
+        app.type_text("x");
+        shows(&app, &["e edit"]);
     }
 
     #[test]
