@@ -38,6 +38,12 @@ both.
 
 ## Use
 
+Run `ciut` in a folder to open the terminal UI. Select files with `Space`, and
+press `r` to run the action. `Enter` opens a file or folder, `/` finds an action,
+and `?` shows all keys.
+
+Each action is also a command:
+
 ```sh
 ciut compress photo.jpg                       # saves photo-compressed.jpg
 ciut compress photos/*.jpg -p max --out small # light, balanced, or max

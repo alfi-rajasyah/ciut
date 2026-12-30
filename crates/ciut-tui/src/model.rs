@@ -394,8 +394,8 @@ impl Model {
             _ => match self.focus {
                 Focus::Files => self.files_key(key.code),
                 Focus::Options => match key.code {
-                    KeyCode::Char(' ') => self.choose_option(),
-                    KeyCode::Enter => self.request_run(),
+                    KeyCode::Char(' ') | KeyCode::Enter => self.choose_option(),
+                    KeyCode::Char('r') => self.request_run(),
                     _ => {}
                 },
                 Focus::Queue => match key.code {
@@ -407,7 +407,7 @@ impl Model {
                     _ => {}
                 },
                 Focus::Actions => match key.code {
-                    KeyCode::Enter => self.request_run(),
+                    KeyCode::Enter | KeyCode::Char('r') => self.request_run(),
                     KeyCode::Char('x') | KeyCode::Delete => {
                         let question = self.current_saved().cloned().map(Question::DeletePreset);
                         self.overlay = question.map(Overlay::Confirm);
@@ -422,6 +422,7 @@ impl Model {
         match code {
             KeyCode::Char(' ') => self.toggle(),
             KeyCode::Enter => self.enter(),
+            KeyCode::Char('r') => self.request_run(),
             KeyCode::Char('u') => self.selection.clear(),
             KeyCode::Char('s') => self.shows_selection = !self.shows_selection,
             _ if self.shows_selection => match code {
@@ -435,7 +436,7 @@ impl Model {
             KeyCode::Char('a') => self.toggle_all(),
             KeyCode::Char('f') => self.browser.next_filter(),
             KeyCode::Char('.') => self.browser.toggle_hidden(),
-            KeyCode::Char('r') => {
+            KeyCode::Char('R') => {
                 let result = self.browser.reload();
                 self.report(result);
             }
@@ -508,16 +509,17 @@ impl Model {
         !self.shows_selection && matches!(entry, Some(Entry::Parent | Entry::Folder(_)))
     }
 
-    /// Opens the folder under the cursor, or runs the action on files.
+    /// Opens the folder under the cursor, or the file in another program. Never runs an action, so
+    /// that one key too many changes nothing.
     fn enter(&mut self) {
         match self.browser.current() {
-            _ if self.shows_selection => self.request_run(),
+            _ if self.shows_selection => self.view_current(),
             Some(Entry::Parent) => self.open_parent(),
             Some(Entry::Folder(path)) => {
                 let result = self.browser.open(path.clone());
                 self.report(result);
             }
-            _ => self.request_run(),
+            _ => self.view_current(),
         }
     }
 
@@ -759,7 +761,7 @@ impl Model {
                 .retain(|file| !files.iter().any(|other| other.path == file.path));
         } else {
             self.select(files);
-            // So that Enter runs the action instead of opening a folder.
+            // So that the user sees what was selected.
             if !matches!(self.browser.current(), Some(Entry::File(_))) {
                 self.browser.point_at_first_file();
             }
