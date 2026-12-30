@@ -7,6 +7,8 @@ use std::{
 
 use ciut_core::FileKind;
 
+use crate::paths;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct File {
     pub path: PathBuf,
@@ -101,7 +103,7 @@ impl Browser {
     pub fn open(&mut self, folder: PathBuf) -> io::Result<()> {
         // Absolute, so the parent folder is known. Not canonical, because that would replace the
         // symbolic links that the user came through.
-        let folder = std::path::absolute(folder)?;
+        let folder = paths::clean(folder);
         self.all = read(&folder)?;
         self.folder = folder;
         self.apply_filters();
