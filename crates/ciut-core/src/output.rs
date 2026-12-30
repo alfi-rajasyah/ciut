@@ -1,7 +1,9 @@
 use std::{
+    borrow::Cow,
     ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
+    mem,
     path::{Path, PathBuf},
 };
 
@@ -111,9 +113,11 @@ impl OutputFile {
         set_mode(&temp, mode)?;
         let bytes = fs::metadata(&temp)?.len();
 
+        temp = with_long_path(temp)?;
         let path = match target {
             Target::Replace(path) => {
-                temp.persist(&path).map_err(|error| error.error)?;
+                temp.persist(long_path(&path))
+                    .map_err(|error| error.error)?;
                 path
             }
             Target::Exact(path) => {
@@ -388,8 +392,50 @@ pub fn safe_stem(text: &str) -> String {
     }
 }
 
+/// The standard library accepts long paths on Windows, but tempfile gives paths to the system as
+/// they are. The system then refuses 260 characters or more, unless the path starts with `\\?\`.
+/// Shorter paths stay as they are.
+#[cfg(windows)]
+fn long_path(path: &Path) -> Cow<'_, Path> {
+    use std::path::{Component, Prefix, absolute};
+
+    let Ok(full) = absolute(path) else {
+        return path.into();
+    };
+    // Some functions of the system have a slightly lower limit.
+    if full.as_os_str().len() < 240 {
+        return path.into();
+    }
+    let Some(Component::Prefix(prefix)) = full.components().next() else {
+        return path.into();
+    };
+    let (start, rest) = match (prefix.kind(), full.to_str()) {
+        (Prefix::Disk(_), Some(full)) => (r"\\?\", full),
+        (Prefix::UNC(..), Some(full)) => (r"\\?\UNC", &full[1..]),
+        _ => return path.into(),
+    };
+    PathBuf::from(format!("{start}{rest}")).into()
+}
+
+#[cfg(not(windows))]
+fn long_path(path: &Path) -> Cow<'_, Path> {
+    path.into()
+}
+
+/// The same temporary file, with a path that tempfile can move.
+fn with_long_path(temp: TempPath) -> io::Result<TempPath> {
+    let Cow::Owned(path) = long_path(&temp) else {
+        return Ok(temp);
+    };
+    let long = TempPath::try_from_path(path)?;
+    // Dropping it would delete the file.
+    mem::forget(temp);
+    Ok(long)
+}
+
 /// Moves the file to `path` and never overwrites. Gives the file back if that fails.
 fn persist_new(temp: TempPath, path: &Path) -> std::result::Result<(), (io::Error, TempPath)> {
+    let path = &*long_path(path);
     let error = match temp.persist_noclobber(path) {
         Ok(()) => return Ok(()),
         Err(error) => error,
@@ -444,6 +490,21 @@ fn set_mode(_: &Path, _: Option<u32>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn marks_only_long_paths() {
+        let name = "a".repeat(250);
+        for (path, expected) in [
+            (r"C:\short.jpg".to_owned(), r"C:\short.jpg".to_owned()),
+            (format!(r"C:\x\..\{name}"), format!(r"\\?\C:\{name}")),
+            (format!("C:/{name}"), format!(r"\\?\C:\{name}")),
+            (format!(r"\\s\d\{name}"), format!(r"\\?\UNC\s\d\{name}")),
+            (format!(r"\\?\C:\{name}"), format!(r"\\?\C:\{name}")),
+        ] {
+            assert_eq!(long_path(Path::new(&path)), Path::new(&expected));
+        }
+    }
 
     #[test]
     fn makes_untrusted_names_safe() {
