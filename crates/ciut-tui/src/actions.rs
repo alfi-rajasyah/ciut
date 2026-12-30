@@ -11,8 +11,8 @@ use ciut_core::{
     image::{Edit, Format, Rotate},
     parse_size,
     pdf::{
-        self, EditMetadata, Merge, Organize, PageRange, Pages, Password, Protect, Split, SplitBy,
-        StripMetadata, Unlock,
+        self, EditMetadata, FromImages, Merge, Organize, Orientation, PageRange, Pages, Paper,
+        Password, Protect, Split, SplitBy, StripMetadata, ToImages, Unlock,
     },
 };
 
@@ -21,6 +21,19 @@ use crate::{browser::File, params::Param, text::Text};
 const GIF_WIDTHS: [u32; 4] = [480, 320, 640, 800];
 const GIF_WIDTH_NAMES: &[&str] = &["480 px", "320 px", "640 px", "800 px"];
 const GIF_RATES: [u32; 4] = [12, 8, 15, 24];
+const DPI: [u16; 4] = [150, 72, 300, 600];
+const DPI_NAMES: &[&str] = &["150 DPI", "72 DPI", "300 DPI", "600 DPI"];
+/// In the order of `papers` in the texts.
+const PAPERS: [Paper; 6] = [
+    Paper::A4,
+    Paper::Image,
+    Paper::A3,
+    Paper::A5,
+    Paper::Letter,
+    Paper::Legal,
+];
+const MARGINS: [f64; 4] = [0.0, 5.0, 10.0, 20.0];
+const MARGIN_NAMES: &[&str] = &["0 mm", "5 mm", "10 mm", "20 mm"];
 const GIF_RATE_NAMES: &[&str] = &["12", "8", "15", "24"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +58,8 @@ pub enum Action {
     Protect,
     Unlock,
     EditMetadata,
+    ToImages,
+    ToPdf,
 }
 
 #[derive(Clone)]
@@ -75,6 +90,8 @@ pub enum Run {
     EditMetadata(EditMetadata),
     /// Of images and PDFs.
     StripMetadata,
+    ToImages(ToImages),
+    ToPdf(FromImages),
 }
 
 impl Run {
@@ -95,7 +112,7 @@ impl Run {
 
     /// Whether all files become one result.
     pub fn joins(&self) -> bool {
-        matches!(self, Self::MergePdf)
+        matches!(self, Self::MergePdf | Self::ToPdf(_))
     }
 
     /// Only looks at the names of the files. There is one file, unless the action joins them.
@@ -158,6 +175,11 @@ impl Run {
             Self::EditMetadata(task) => {
                 Ok(EditMetadata { password, ..task }.job(input, destination))
             }
+            Self::ToImages(task) => Ok(ToImages { password, ..task }.job(input, destination)),
+            Self::ToPdf(task) => {
+                let inputs = files.iter().map(|file| file.path.clone()).collect();
+                Ok(task.job(inputs, destination))
+            }
             Self::StripMetadata if file.kind == FileKind::Pdf => {
                 Ok(StripMetadata { password }.job(input, destination))
             }
@@ -171,7 +193,7 @@ impl Run {
 }
 
 impl Action {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 22] = [
         Self::Compress,
         Self::CompressToSize,
         Self::CompressLossless,
@@ -192,6 +214,8 @@ impl Action {
         Self::Protect,
         Self::Unlock,
         Self::EditMetadata,
+        Self::ToImages,
+        Self::ToPdf,
     ];
 
     /// The actions that work on every one of these files.
@@ -228,6 +252,8 @@ impl Action {
             Self::Protect => text.protect,
             Self::Unlock => text.unlock,
             Self::EditMetadata => text.edit_metadata,
+            Self::ToImages => text.to_images,
+            Self::ToPdf => text.to_pdf,
         }
     }
 
@@ -249,6 +275,8 @@ impl Action {
             Self::Protect => "lock",
             Self::Unlock => "unlock",
             Self::EditMetadata => "metadata",
+            Self::ToImages => "to-images",
+            Self::ToPdf => "to-pdf",
         }
     }
 
@@ -307,7 +335,9 @@ impl Action {
             | Self::RotatePages
             | Self::Protect
             | Self::Unlock
-            | Self::EditMetadata => file.kind == FileKind::Pdf,
+            | Self::EditMetadata
+            | Self::ToImages => file.kind == FileKind::Pdf,
+            Self::ToPdf => file.kind == FileKind::Image,
             Self::RemoveMetadata if file.kind == FileKind::Pdf => true,
             Self::ConvertVideo | Self::ToGif => file.kind == FileKind::Video,
             Self::Resize
@@ -345,6 +375,16 @@ impl Action {
                 Param::password(text.repeat_password, ""),
                 Param::choice(text.allow, text.allow_choices),
                 Param::password(text.owner_password, text.owner_password_example),
+            ],
+            Self::ToImages => vec![
+                Param::text(text.pages, text.all_pages_example),
+                Param::choice(text.format, &["JPG", "PNG"]),
+                Param::choice(text.resolution, DPI_NAMES),
+            ],
+            Self::ToPdf => vec![
+                Param::choice(text.paper, text.papers),
+                Param::choice(text.orientation, text.orientations),
+                Param::choice(text.margin, MARGIN_NAMES),
             ],
             Self::Unlock => vec![Param::password(text.password, "")],
             Self::EditMetadata => [text.title, text.author, text.subject, text.keywords]
@@ -480,6 +520,24 @@ impl Action {
                 }
                 Run::EditMetadata(task)
             }
+            (Self::ToImages, [value, format, dpi]) => Run::ToImages(ToImages {
+                pages: match value.typed() {
+                    "" => None,
+                    _ => Some(pages(value, text)?),
+                },
+                format: [Format::Jpeg, Format::Png][format.index()],
+                dpi: DPI[dpi.index()],
+                ..ToImages::default()
+            }),
+            (Self::ToPdf, [paper, orientation, margin]) => Run::ToPdf(FromImages {
+                paper: PAPERS[paper.index()],
+                orientation: [
+                    Orientation::Auto,
+                    Orientation::Portrait,
+                    Orientation::Landscape,
+                ][orientation.index()],
+                margin: MARGINS[margin.index()],
+            }),
             _ => Run::Compress,
         })
     }
@@ -588,6 +646,16 @@ mod tests {
         assert_eq!(names, ["mp3", "aac", "opus"]);
         for (width, name) in GIF_WIDTHS.iter().zip(GIF_WIDTH_NAMES) {
             assert_eq!(format!("{width} px"), *name);
+        }
+        for (dpi, name) in DPI.iter().zip(DPI_NAMES) {
+            assert_eq!(format!("{dpi} DPI"), *name);
+        }
+        for (margin, name) in MARGINS.iter().zip(MARGIN_NAMES) {
+            assert_eq!(format!("{margin} mm"), *name);
+        }
+        for text in [&ENGLISH, &INDONESIAN] {
+            assert_eq!(text.papers.len(), PAPERS.len());
+            assert_eq!(text.papers[3], format!("{:?}", PAPERS[3]));
         }
         for (rate, name) in GIF_RATES.iter().zip(GIF_RATE_NAMES) {
             assert_eq!(rate.to_string(), *name);
