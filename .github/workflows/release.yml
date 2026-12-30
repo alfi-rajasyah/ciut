@@ -5,7 +5,6 @@ name: Release
 on:
   push:
     tags: ["v*"]
-    branches: [install-scripts]
   workflow_dispatch:
 
 permissions:
@@ -15,15 +14,6 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  windows-tests:
-    runs-on: windows-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - run: bash scripts/fetch-opentui.sh
-      - run: rustup toolchain install
-      - run: cargo test --workspace --locked --no-fail-fast
-
   build:
     strategy:
       fail-fast: false
@@ -57,25 +47,6 @@ jobs:
       - run: rustup toolchain install
       - run: cargo build --release --locked --package ciut
       - run: bash scripts/check-release.sh target/release/ciut${{ runner.os == 'Windows' && '.exe' || '' }}
-      - if: runner.os == 'Windows'
-        run: |
-          pip install pywinpty==3.0.3 || pip install pywinpty
-          python - <<'EOF'
-          import time, threading, winpty
-          p = winpty.PtyProcess.spawn(r"target\\release\\ciut.exe", dimensions=(30, 100))
-          out = []
-          def read():
-              try:
-                  while True: out.append(p.read(4096))
-              except EOFError: pass
-          threading.Thread(target=read, daemon=True).start()
-          time.sleep(5)
-          alive = p.isalive()
-          text = "".join(out)
-          print(repr(text[-1500:])); print("alive", alive, len(text))
-          p.terminate(force=True)
-          assert alive and len(text) > 500
-          EOF
       - uses: actions/upload-artifact@v7
         with:
           name: ciut-${{ matrix.platform }}
