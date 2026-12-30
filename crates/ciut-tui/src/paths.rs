@@ -3,7 +3,7 @@
 //! Terminals do not agree on a format: some quote a path, some escape it, some send a `file://`
 //! URL, and several files come on one line or on several lines.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Splits pasted text into paths. The paths may not exist.
 pub fn parse(text: &str) -> Vec<PathBuf> {
@@ -72,6 +72,27 @@ fn resolve(word: &str) -> PathBuf {
     PathBuf::from(word)
 }
 
+/// The absolute path without `..`, so that a file has the same path from everywhere. Symbolic links
+/// stay, unless a `..` leaves one, because that goes to the parent of the real folder.
+pub fn clean(path: PathBuf) -> PathBuf {
+    // Windows removes `..` here.
+    let path = std::path::absolute(&path).unwrap_or(path);
+    let mut result = PathBuf::new();
+    for component in path.components() {
+        if component == Component::ParentDir {
+            if result.is_symlink()
+                && let Ok(real) = result.canonicalize()
+            {
+                result = real;
+            }
+            result.pop();
+        } else {
+            result.push(component);
+        }
+    }
+    result
+}
+
 fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
@@ -118,5 +139,22 @@ mod tests {
         let file = folder.path().join("my file.pdf");
         std::fs::write(&file, "x").unwrap();
         assert_eq!(parse(file.to_str().unwrap()), [file]);
+    }
+
+    #[test]
+    fn removes_parent_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().to_owned();
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        assert_eq!(clean(root.join("a/b/../../c.jpg")), root.join("c.jpg"));
+        assert_eq!(clean("/../..".into()), clean("/".into()));
+        #[cfg(unix)]
+        {
+            // The temporary folder of macOS is behind a symbolic link.
+            let root = root.canonicalize().unwrap();
+            std::os::unix::fs::symlink(root.join("a/b"), root.join("link")).unwrap();
+            assert_eq!(clean(root.join("link/c.jpg")), root.join("link/c.jpg"));
+            assert_eq!(clean(root.join("link/../c.jpg")), root.join("a/c.jpg"));
+        }
     }
 }
