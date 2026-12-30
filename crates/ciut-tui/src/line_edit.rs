@@ -72,6 +72,14 @@ impl LineEdit {
     }
 }
 
+/// The key without its case, so that Caps Lock or Shift never changes what a key does.
+pub fn command_key(key: &KeyEvent) -> KeyCode {
+    match key.code {
+        KeyCode::Char(c) => KeyCode::Char(c.to_ascii_lowercase()),
+        code => code,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
