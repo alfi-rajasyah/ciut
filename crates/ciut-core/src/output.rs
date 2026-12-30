@@ -5,6 +5,8 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     mem,
     path::{Path, PathBuf},
+    thread,
+    time::Duration,
 };
 
 use tempfile::{NamedTempFile, TempPath};
@@ -109,15 +111,19 @@ impl OutputFile {
         drop(file);
         // The content must be on disk before the name appears, or a power loss can leave an
         // empty file where the original was. Windows needs write access to flush.
-        OpenOptions::new().write(true).open(&temp)?.sync_all()?;
+        retry((), |()| {
+            let file = OpenOptions::new().write(true).open(&temp);
+            file.map_err(|error| (error, ()))
+        })
+        .map_err(|(error, ())| error)?
+        .sync_all()?;
         set_mode(&temp, mode)?;
         let bytes = fs::metadata(&temp)?.len();
 
         temp = with_long_path(temp)?;
         let path = match target {
             Target::Replace(path) => {
-                temp.persist(long_path(&path))
-                    .map_err(|error| error.error)?;
+                persist(temp, &long_path(&path)).map_err(|(error, _)| error)?;
                 path
             }
             Target::Exact(path) => {
@@ -436,22 +442,63 @@ fn with_long_path(temp: TempPath) -> io::Result<TempPath> {
 /// Moves the file to `path` and never overwrites. Gives the file back if that fails.
 fn persist_new(temp: TempPath, path: &Path) -> std::result::Result<(), (io::Error, TempPath)> {
     let path = &*long_path(path);
-    let error = match temp.persist_noclobber(path) {
+    let result = retry(temp, |temp| {
+        let result = temp.persist_noclobber(path);
+        result.map_err(|error| (error.error, error.path))
+    });
+    let temp = match result {
         Ok(()) => return Ok(()),
-        Err(error) => error,
+        Err((error, temp)) if error.kind() == io::ErrorKind::AlreadyExists => {
+            return Err((error, temp));
+        }
+        Err((_, temp)) => temp,
     };
-    if error.error.kind() == io::ErrorKind::AlreadyExists {
-        return Err((error.error, error.path));
-    }
     // Some file systems, such as exFAT on a USB drive, cannot do this in one step. Reserve the
     // name with an empty file and then replace that file.
     if let Err(reserve) = File::create_new(path) {
-        return Err((reserve, error.path));
+        return Err((reserve, temp));
     }
-    error.path.persist(path).map_err(|error| {
+    persist(temp, path).inspect_err(|_| {
         let _ = fs::remove_file(path);
-        (error.error, error.path)
     })
+}
+
+/// Moves the file to `path` and replaces a file there. Gives the file back if that fails.
+fn persist(temp: TempPath, path: &Path) -> std::result::Result<(), (io::Error, TempPath)> {
+    retry(temp, |temp| {
+        let result = temp.persist(path);
+        result.map_err(|error| (error.error, error.path))
+    })
+}
+
+/// On Windows, other programs such as a virus scanner often open a new file for a moment, and
+/// nobody else can open or move it then. This tries again for about a second. `action` gives back
+/// the value that it needs for the next try.
+fn retry<V, T>(
+    mut value: V,
+    mut action: impl FnMut(V) -> std::result::Result<T, (io::Error, V)>,
+) -> std::result::Result<T, (io::Error, V)> {
+    let mut wait = Duration::from_millis(10);
+    loop {
+        match action(value) {
+            Err((error, back)) if wait < Duration::from_secs(1) && is_in_use(&error) => {
+                thread::sleep(wait);
+                wait *= 2;
+                value = back;
+            }
+            result => return result,
+        }
+    }
+}
+
+fn is_in_use(error: &io::Error) -> bool {
+    const ACCESS_DENIED: i32 = 5;
+    const SHARING_VIOLATION: i32 = 32;
+    cfg!(windows)
+        && matches!(
+            error.raw_os_error(),
+            Some(ACCESS_DENIED | SHARING_VIOLATION)
+        )
 }
 
 /// The permissions that all inputs have in common, so a result is never easier to read than its
@@ -490,6 +537,40 @@ fn set_mode(_: &Path, _: Option<u32>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn waits_for_another_program() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let folder = tempfile::tempdir().unwrap();
+        for name in ["new.jpg", "old.jpg"] {
+            let path = folder.path().join(name);
+            let place = if name == "old.jpg" {
+                fs::write(&path, b"old").unwrap();
+                Place::Replace(path.clone())
+            } else {
+                Place::File(path.clone())
+            };
+            let mut output = Plan { place, mode: None }.create_named("a", "jpg").unwrap();
+            output.write_all(b"new").unwrap();
+            output.close();
+            let mut scanner = OpenOptions::new();
+            let scanner = scanner
+                .read(true)
+                .share_mode(0)
+                .open(output.path())
+                .unwrap();
+            let scan = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(200));
+                drop(scanner);
+            });
+            output.commit().unwrap();
+            scan.join().unwrap();
+            assert_eq!(fs::read(path).unwrap(), b"new");
+        }
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
+    }
 
     #[cfg(windows)]
     #[test]
