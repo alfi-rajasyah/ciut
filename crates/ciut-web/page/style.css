@@ -124,9 +124,29 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0 }
 .short { display: flex; flex-wrap: wrap; column-gap: 1.25rem }
 .short .check { min-height: 2.25rem }
 .short legend { margin-bottom: .125rem }
-#problem { color: var(--red) }
+.problem { color: var(--red); white-space: pre-line; overflow-wrap: anywhere }
+.problem::first-letter { text-transform: uppercase }
 #problem:not(:empty) { margin-bottom: .75rem }
 #no-action:not(:empty) { margin: .5rem 0 1rem }
+
+/* Downloads */
+
+#download { background: var(--panel); border-radius: 8px; padding: 1rem 1.25rem 1.25rem }
+#download form { padding: 0; background: none }
+#address-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem .75rem; align-items: end; margin-top: .5rem }
+#looking-up { grid-column: 1 / -1 }
+#looking-up:empty { display: none }
+#download-problem:not(:empty) { margin-top: .5rem }
+#reminder { margin-top: .75rem; color: var(--soft); font-size: .875rem }
+h3 { margin: 0; font-size: 1rem; overflow-wrap: anywhere }
+#download .title h3 { margin-right: auto; flex: 1; min-width: 0 }
+#videos { max-height: 20rem; overflow-y: auto; margin-bottom: 1rem }
+#videos li { display: flex; align-items: center; gap: .75rem; padding-right: .5rem; border-top: 1px solid var(--line) }
+#videos .check { flex: 1; min-width: 0 }
+#download-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: .75rem 1rem; margin: .25rem 0 1rem }
+#download select { width: 100%; min-width: 0 }
+#download .buttons { display: flex; flex-wrap: wrap; gap: .5rem 1rem }
+#download .buttons .main { width: auto }
 
 /* Results */
 

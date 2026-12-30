@@ -19,6 +19,7 @@ use tokio::sync::watch;
 use crate::{
     access::Access,
     action::Action,
+    download::{LookUp, NewDownload},
     error::Refused,
     folder::{self, Folder},
 };
@@ -40,6 +41,8 @@ pub struct App {
     limits: WebConfig,
     preset: Preset,
     language: Language,
+    /// `None` if the owner of the server did not allow downloads.
+    look_up: Option<LookUp>,
 }
 
 /// What the queue changes too, from its own threads.
@@ -70,8 +73,9 @@ struct Upload {
 
 struct Job {
     queued: JobId,
-    file: u64,
-    /// The name of the file, which may be gone when the job is done.
+    /// `None` for a download.
+    file: Option<u64>,
+    /// The name of the file, which may be gone when the job is done, or the title of the video.
     name: String,
     action: &'static str,
     folder: PathBuf,
@@ -130,7 +134,7 @@ impl State {
     fn is_in_use(&self, file: u64) -> bool {
         self.jobs
             .values()
-            .any(|job| job.file == file && !job.is_finished())
+            .any(|job| job.file == Some(file) && !job.is_finished())
     }
 
     fn take_file(&mut self, id: u64) -> Option<PathBuf> {
@@ -205,7 +209,7 @@ impl Job {
                     .outputs
                     .into_iter()
                     .map(|output| ResultFile {
-                        name: result_name(&self.name, &output.path),
+                        name: self.result_name(&output.path),
                         path: output.path,
                         bytes: output.bytes,
                     })
@@ -239,6 +243,7 @@ impl App {
         limits: WebConfig,
         preset: Preset,
         language: Language,
+        allow_download: bool,
         log: Arc<Log>,
     ) -> Self {
         let shared = Arc::new(Shared {
@@ -255,6 +260,7 @@ impl App {
             limits,
             preset,
             language,
+            look_up: allow_download.then(LookUp::default),
         }
     }
 
@@ -285,6 +291,7 @@ impl App {
             "jobs": jobs,
             "preset": self.preset.name(),
             "language": self.language.name(),
+            "downloads": self.look_up.is_some(),
             "max_upload": self.limits.max_upload,
             "free": self.limits.max_storage.saturating_sub(state.used_bytes()),
         })
@@ -358,10 +365,41 @@ impl App {
     }
 
     pub fn create_job(&self, file: u64, action: &Action) -> Result<u64> {
-        let mut state = self.shared.lock();
+        let state = self.shared.lock();
         let input = state.files.get(&file).ok_or_else(Refused::not_found)?;
-        let name = input.name.clone();
-        let path = input.path.clone();
+        let (name, path) = (input.name.clone(), input.path.clone());
+        self.submit(state, Some(file), name, action.id(), |folder| {
+            action.job(path, folder)
+        })
+    }
+
+    pub fn create_download(&self, download: &NewDownload) -> Result<u64> {
+        self.look_up()?;
+        let title = download.title.chars().take(MAX_NAME_CHARS).collect();
+        self.submit(self.shared.lock(), None, title, "download", |folder| {
+            download.job(folder)
+        })
+    }
+
+    /// Refuses if the owner of the server did not allow downloads.
+    pub fn look_up(&self) -> Result<&LookUp> {
+        self.look_up.as_ref().ok_or_else(|| {
+            Refused::new(
+                StatusCode::FORBIDDEN,
+                "downloads_off",
+                "downloads are off, start Ciut with --allow-download",
+            )
+        })
+    }
+
+    fn submit(
+        &self,
+        mut state: MutexGuard<'_, State>,
+        file: Option<u64>,
+        name: String,
+        action: &'static str,
+        create: impl FnOnce(Destination) -> Result<ciut_core::Job>,
+    ) -> Result<u64> {
         if self.queue.waiting() >= self.limits.queue {
             return Err(Refused::new(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -371,13 +409,13 @@ impl App {
         }
         let id = state.new_id();
         let folder = self.folder.path().join(format!("job-{id}"));
-        let job = action.job(path, Destination::Folder(folder.clone()))?;
+        let job = create(Destination::Folder(folder.clone()))?;
         // The lock is still held, so the first event finds the job.
         let job = Job {
             queued: self.queue.submit(job),
             file,
             name,
-            action: action.id(),
+            action,
             folder,
             status: Status::Waiting,
             percent: 0,
@@ -540,6 +578,16 @@ fn take_expired(state: &mut State, now: Instant) -> Vec<PathBuf> {
 }
 
 impl Job {
+    fn result_name(&self, result: &Path) -> String {
+        match self.file {
+            Some(_) => name_after(&self.name, result),
+            None => {
+                let name = result.file_name().unwrap_or_default();
+                name.to_string_lossy().into_owned()
+            }
+        }
+    }
+
     fn json(&self, id: u64) -> Value {
         let mut value = json!({
             "id": id,
@@ -587,7 +635,7 @@ impl Job {
 }
 
 /// `input-compressed.jpg` becomes `photo-compressed.jpg`.
-fn result_name(input: &str, result: &Path) -> String {
+fn name_after(input: &str, result: &Path) -> String {
     let result = result.file_name().unwrap_or_default().to_string_lossy();
     match (result.strip_prefix(INPUT_STEM), input.rsplit_once('.')) {
         (Some(rest), Some((stem, _))) => format!("{stem}{rest}"),
@@ -665,13 +713,12 @@ mod tests {
 
     #[test]
     fn names_results_after_the_sent_file() {
-        let name = |input, result: &str| result_name(input, Path::new(result));
+        let name = |input, result: &str| name_after(input, Path::new(result));
         assert_eq!(
             name("my.photo.jpg", "/tmp/job-1/input-compressed.jpg"),
             "my.photo-compressed.jpg"
         );
         assert_eq!(name("talk.mov", "input.mp4"), "talk.mp4");
-        assert_eq!(name("a.jpg", "Title.mp4"), "Title.mp4");
     }
 
     #[test]
@@ -699,7 +746,7 @@ mod tests {
         .unwrap();
         let job = Job {
             queued: queue.submit(job),
-            file: 2,
+            file: Some(2),
             name: "a.jpg".into(),
             action: "compress",
             folder: "/tmp/job-3".into(),
