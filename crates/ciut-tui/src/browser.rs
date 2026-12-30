@@ -37,6 +37,24 @@ pub enum Entry {
     Parent,
     Folder(PathBuf),
     File(File),
+    /// A Markdown file. Ciut has no action for it, and only opens it in another program.
+    Document {
+        path: PathBuf,
+        bytes: u64,
+    },
+}
+
+impl Entry {
+    fn file(path: PathBuf) -> Option<Self> {
+        if !is_markdown(&path) {
+            return File::open(path).map(Self::File);
+        }
+        let metadata = fs::metadata(&path).ok().filter(fs::Metadata::is_file)?;
+        Some(Self::Document {
+            path,
+            bytes: metadata.len(),
+        })
+    }
 }
 
 pub struct Browser {
@@ -182,6 +200,9 @@ impl Browser {
                 (self.hidden || !is_hidden(&file.path))
                     && self.filter.is_none_or(|kind| kind == file.kind)
             }
+            Entry::Document { path, .. } => {
+                (self.hidden || !is_hidden(path)) && self.filter.is_none()
+            }
         };
         self.shown = (0..self.all.len())
             .filter(|&index| shows(&self.all[index]))
@@ -200,7 +221,7 @@ pub fn name(path: &Path) -> String {
 fn entry_path(entry: &Entry) -> &Path {
     match entry {
         Entry::Parent => Path::new(".."),
-        Entry::Folder(path) => path,
+        Entry::Folder(path) | Entry::Document { path, .. } => path,
         Entry::File(file) => &file.path,
     }
 }
@@ -210,6 +231,14 @@ fn is_hidden(path: &Path) -> bool {
         .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
 }
 
+fn is_markdown(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        ["md", "markdown"]
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+    })
+}
+
 fn read(folder: &Path) -> io::Result<Vec<Entry>> {
     let mut folders = Vec::new();
     let mut files = Vec::new();
@@ -217,18 +246,18 @@ fn read(folder: &Path) -> io::Result<Vec<Entry>> {
         let path = entry?.path();
         if path.is_dir() {
             folders.push(path);
-        } else if let Some(file) = File::open(path) {
+        } else if let Some(file) = Entry::file(path) {
             files.push(file);
         }
     }
     folders.sort_by_cached_key(|path| name(path).to_lowercase());
-    files.sort_by_cached_key(|file| file.name().to_lowercase());
+    files.sort_by_cached_key(|file| name(entry_path(file)).to_lowercase());
 
     let parent = folder.parent().map(|_| Entry::Parent);
     Ok(parent
         .into_iter()
         .chain(folders.into_iter().map(Entry::Folder))
-        .chain(files.into_iter().map(Entry::File))
+        .chain(files)
         .collect())
 }
 
@@ -241,6 +270,23 @@ mod tests {
             .entries()
             .map(|entry| name(entry_path(entry)))
             .collect()
+    }
+
+    #[test]
+    fn lists_markdown_files_apart_from_the_files_with_actions() {
+        let root = tempfile::tempdir().unwrap();
+        for file in ["b.pdf", "a.md", "C.MARKDOWN", ".d.md"] {
+            fs::write(root.path().join(file), "x").unwrap();
+        }
+        fs::create_dir(root.path().join("folder.md")).unwrap();
+        let mut browser = Browser::new(root.path().to_owned()).unwrap();
+        assert_eq!(
+            labels(&browser)[1..],
+            ["folder.md", "a.md", "b.pdf", "C.MARKDOWN"]
+        );
+        assert_eq!(browser.files().count(), 1);
+        browser.next_filter();
+        assert_eq!(labels(&browser)[1..], ["folder.md", "b.pdf"]);
     }
 
     #[test]

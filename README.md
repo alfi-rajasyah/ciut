@@ -40,7 +40,7 @@ both.
 
 Run `ciut` in a folder to open the terminal UI. Select files with `Space`, and
 press `r` to run the action. `Enter` opens a file or folder, `/` finds an action,
-and `?` shows all keys.
+and `?` shows all keys. Markdown files are also in the list, but only to open.
 
 Each action is also a command:
 

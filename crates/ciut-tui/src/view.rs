@@ -231,6 +231,11 @@ impl Screen {
             Entry::Parent => Row::text(format!("../  {}", self.model.text.parent_folder)),
             Entry::Folder(path) => Row::text(format!("{}/", browser::name(path))),
             Entry::File(file) => self.file_row(file),
+            Entry::Document { path, bytes } => Row {
+                mark: false,
+                name: browser::name(path),
+                detail: format_size(*bytes),
+            },
         }
     }
 

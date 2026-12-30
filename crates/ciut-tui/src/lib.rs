@@ -625,6 +625,36 @@ mod tests {
     }
 
     #[test]
+    fn only_opens_markdown_files() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("a.md"), "# Notes").unwrap();
+        image::RgbImage::new(40, 30)
+            .save(folder.path().join("b.png"))
+            .unwrap();
+        let app = start(folder.path());
+        for key in ["r", " "] {
+            app.press("down");
+            app.press("up");
+            shows(&app, &["a.md", "Select files, then"]);
+            if key == " " {
+                app.type_text(key);
+            } else {
+                app.press(key);
+            }
+            shows(&app, &["No action for Markdown files", "No files selected"]);
+        }
+        app.press("enter");
+        let copy = folder.path().join("a.opened");
+        assert!(app.wait_until(Duration::from_secs(10), || copy.exists()));
+        app.press("a");
+        shows(&app, &["1 selected"]);
+        // With a selection, the action uses it, wherever the cursor is.
+        app.press("r");
+        wait_for(&app, "1/1 finished");
+        assert_eq!(fs::read(folder.path().join("a.md")).unwrap(), b"# Notes");
+    }
+
+    #[test]
     fn joins_pdfs_and_asks_for_a_password() {
         let folder = tempfile::tempdir().unwrap();
         // Four empty pages with the password "rahasia".

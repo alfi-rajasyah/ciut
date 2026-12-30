@@ -601,7 +601,7 @@ impl Model {
         } else {
             match self.browser.current()? {
                 Entry::Parent => self.browser.folder().parent(),
-                Entry::Folder(path) => Some(path),
+                Entry::Folder(path) | Entry::Document { path, .. } => Some(path),
                 Entry::File(file) => Some(&file.path),
             }
         }
@@ -694,7 +694,21 @@ impl Model {
         }
     }
 
+    fn is_at_document(&self) -> bool {
+        matches!(self.browser.current(), Some(Entry::Document { .. }))
+    }
+
+    fn report_no_action_for_document(&mut self) {
+        self.notice = Some(Notice {
+            text: self.text.only_opens.into(),
+            is_error: true,
+        });
+    }
+
     fn report_no_action(&mut self) {
+        if self.selection.is_empty() && self.is_at_document() {
+            return self.report_no_action_for_document();
+        }
         let text = if self.targets().is_empty() {
             self.text.select_first
         } else {
@@ -747,7 +761,9 @@ impl Model {
             }
             return;
         }
-        if let Some(Entry::File(file)) = self.browser.current() {
+        if self.is_at_document() {
+            self.report_no_action_for_document();
+        } else if let Some(Entry::File(file)) = self.browser.current() {
             let file = file.clone();
             if self.is_selected(&file) {
                 self.selection.retain(|other| other.path != file.path);
