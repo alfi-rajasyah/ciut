@@ -19,7 +19,7 @@ use crate::{
     commands::Command,
     download::{Dialog, LookUp, Request, Step},
     jobs::{Item, Jobs},
-    line_edit::{LineEdit, is_plain},
+    line_edit::{LineEdit, command_key, is_plain},
     params::{self, Params, preset_action},
     paths,
     text::Text,
@@ -238,19 +238,19 @@ impl Model {
         match &mut self.overlay {
             Some(Overlay::Details) => {
                 self.overlay = None;
-                if key.code == KeyCode::Char('v') {
+                if command_key(key) == KeyCode::Char('v') {
                     self.view_current();
                 }
             }
             Some(Overlay::Help | Overlay::Doctor(_)) => self.overlay = None,
             Some(Overlay::Confirm(question)) => {
                 let question = question.clone();
-                match key.code {
-                    KeyCode::Char('y' | 'Y') => {
+                match command_key(key) {
+                    KeyCode::Char('y') => {
                         self.overlay = None;
                         self.confirmed(question);
                     }
-                    KeyCode::Char('n' | 'N') | KeyCode::Escape => self.overlay = None,
+                    KeyCode::Char('n') | KeyCode::Escape => self.overlay = None,
                     _ => {}
                 }
             }
@@ -373,7 +373,8 @@ impl Model {
         if !is_plain(key) {
             return;
         }
-        match key.code {
+        let code = command_key(key);
+        match code {
             KeyCode::Tab => self.move_focus(1),
             KeyCode::BackTab => self.move_focus(3),
             KeyCode::Up | KeyCode::Char('k') => self.move_cursor(-1),
@@ -388,17 +389,17 @@ impl Model {
             KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
             KeyCode::Char('/') => self.overlay = Some(Overlay::Find(Find::default())),
             KeyCode::Char('q') => self.request_quit(),
-            KeyCode::Char('X') => self.jobs.cancel_all(),
+            KeyCode::F(5) => self.reload(),
             KeyCode::Char('c') => self.jobs.clear_finished(),
             KeyCode::Escape if self.focus != Focus::Files => self.focus = Focus::Files,
             _ => match self.focus {
-                Focus::Files => self.files_key(key.code),
-                Focus::Options => match key.code {
+                Focus::Files => self.files_key(code),
+                Focus::Options => match code {
                     KeyCode::Char(' ') | KeyCode::Enter => self.choose_option(),
                     KeyCode::Char('r') => self.request_run(),
                     _ => {}
                 },
-                Focus::Queue => match key.code {
+                Focus::Queue => match code {
                     KeyCode::Char('r') => self.retry(),
                     KeyCode::Char('x') | KeyCode::Delete => self.jobs.cancel_current(),
                     KeyCode::Enter if self.jobs.current().is_some() => {
@@ -406,7 +407,7 @@ impl Model {
                     }
                     _ => {}
                 },
-                Focus::Actions => match key.code {
+                Focus::Actions => match code {
                     KeyCode::Enter | KeyCode::Char('r') => self.request_run(),
                     KeyCode::Char('x') | KeyCode::Delete => {
                         let question = self.current_saved().cloned().map(Question::DeletePreset);
@@ -436,12 +437,13 @@ impl Model {
             KeyCode::Char('a') => self.toggle_all(),
             KeyCode::Char('f') => self.browser.next_filter(),
             KeyCode::Char('.') => self.browser.toggle_hidden(),
-            KeyCode::Char('R') => {
-                let result = self.browser.reload();
-                self.report(result);
-            }
             _ => {}
         }
+    }
+
+    fn reload(&mut self) {
+        let result = self.browser.reload();
+        self.report(result);
     }
 
     fn move_focus(&mut self, by: usize) {
@@ -544,6 +546,7 @@ impl Model {
             Command::Open => self.overlay = Some(Overlay::OpenPath(LineEdit::default())),
             Command::View => self.view_current(),
             Command::ToggleHidden => self.browser.toggle_hidden(),
+            Command::Reload => self.reload(),
             Command::CancelAll => self.jobs.cancel_all(),
             Command::ClearFinished => self.jobs.clear_finished(),
             Command::SaveHere => {

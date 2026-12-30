@@ -11,7 +11,7 @@ use ciut_core::{
 };
 use opentui::input::{KeyCode, KeyEvent};
 
-use crate::line_edit::LineEdit;
+use crate::line_edit::{LineEdit, command_key};
 
 const PAGE: usize = 10;
 /// For playlists. The site tells the real ones only for a single video.
@@ -114,7 +114,7 @@ impl Dialog {
                 }
                 Step::Stay
             }
-            Self::Pick(picker) => match key.code {
+            Self::Pick(picker) => match command_key(key) {
                 KeyCode::Escape => Step::Close,
                 KeyCode::Enter => {
                     let picker = std::mem::take(picker);
@@ -126,7 +126,7 @@ impl Dialog {
                     Step::Stay
                 }
             },
-            Self::Choose(form) => match key.code {
+            Self::Choose(form) => match command_key(key) {
                 KeyCode::Escape => match form.picker.take() {
                     Some(picker) => {
                         *self = Self::Pick(picker);

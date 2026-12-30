@@ -376,6 +376,22 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_folder_again() {
+        let folder = folder();
+        let app = start(folder.path());
+        fs::write(folder.path().join("new.pdf"), "x").unwrap();
+        app.press("R");
+        assert!(!app.text().contains("new.pdf"));
+        app.press("f5");
+        shows(&app, &["new.pdf"]);
+        fs::write(folder.path().join("newer.pdf"), "x").unwrap();
+        app.press("/");
+        app.type_text("read the folder");
+        app.press("enter");
+        shows(&app, &["newer.pdf"]);
+    }
+
+    #[test]
     fn works_with_the_mouse() {
         let folder = folder();
         let app = start(folder.path());
@@ -442,10 +458,11 @@ mod tests {
         app.press("r");
         app.paste("y");
         shows(&app, &["You cannot undo this.", "Select files, then"]);
-        app.press("n");
+        app.press("N");
         shows(&app, &["Select files, then"]);
-        app.press("r");
-        app.press("y");
+        // Caps Lock changes nothing.
+        app.press("R");
+        app.press("Y");
         wait_for(&app, "1/1 finished");
         shows(&app, &["photo.jpg", "[ ] Replace the original files"]);
     }
