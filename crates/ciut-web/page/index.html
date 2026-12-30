@@ -22,6 +22,35 @@
       <span id="accepted"></span>
     </label>
 
+    <section id="download" aria-labelledby="download-heading" hidden>
+      <h2 id="download-heading" data-text="downloadHeading"></h2>
+      <form id="address-form" novalidate>
+        <label class="field">
+          <span data-text="address"></span>
+          <input type="text" id="address" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://">
+        </label>
+        <button id="look-up"></button>
+        <p id="looking-up" role="status"></p>
+      </form>
+      <p id="download-problem" class="problem" role="alert"></p>
+      <form id="download-form" aria-labelledby="download-title" hidden>
+        <div class="title">
+          <h3 id="download-title" tabindex="-1"></h3>
+          <span id="download-duration" class="size"></span>
+        </div>
+        <div id="pick">
+          <label class="check"><input type="checkbox" id="pick-all"> <span data-text="selectAll"></span></label>
+          <ul id="videos"></ul>
+        </div>
+        <div id="download-fields"></div>
+        <div class="buttons">
+          <button id="download-start" class="main"></button>
+          <button type="button" id="download-back" class="quiet" data-text="otherAddress"></button>
+        </div>
+      </form>
+      <p id="reminder" data-text="reminder"></p>
+    </section>
+
     <div id="work" hidden>
       <section aria-labelledby="files-title">
         <div class="title">
@@ -35,7 +64,11 @@
         <h2 id="form-title" data-text="action"></h2>
         <p id="no-action"></p>
         <div id="actions"></div>
-        <p id="problem" role="alert"></p>
+        <label class="field" hidden>
+          <span data-text="password"></span>
+          <input type="password" id="password" autocomplete="off">
+        </label>
+        <p id="problem" class="problem" role="alert"></p>
         <button id="run" class="main"></button>
       </form>
     </div>

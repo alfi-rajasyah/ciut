@@ -25,6 +25,10 @@ struct Client {
 
 impl Client {
     fn start(change: impl FnOnce(&mut WebConfig)) -> Self {
+        Self::with_downloads(change, false)
+    }
+
+    fn with_downloads(change: impl FnOnce(&mut WebConfig), allow_download: bool) -> Self {
         let mut limits = WebConfig::default();
         change(&mut limits);
         let options = Options {
@@ -33,6 +37,7 @@ impl Client {
             limits,
             preset: Preset::Balanced,
             language: Language::English,
+            allow_download,
         };
         let server = Server::bind(options, Arc::new(Log::disabled())).unwrap();
         let url = server.url();
@@ -95,7 +100,7 @@ impl Client {
 
     fn run(&self, file: u64, options: Value) -> (u16, Value) {
         let mut job = options;
-        job["file"] = file.into();
+        job["files"] = json!([file]);
         self.post("/api/jobs", job.to_string().as_bytes())
     }
 
@@ -248,7 +253,8 @@ fn compresses_and_downloads() {
             "convert-image",
             "rotate",
             "crop",
-            "remove-metadata"
+            "remove-metadata",
+            "to-pdf"
         ])
     );
 
@@ -487,4 +493,207 @@ fn edits_images() {
         let picture = image::load_from_memory(&result).unwrap();
         assert_eq!((picture.width(), picture.height()), size);
     }
+}
+
+fn new_download(change: Value) -> Vec<u8> {
+    let mut download = json!({
+        "title": "Clip",
+        "source": { "url": "http://127.0.0.1:1/clip", "item": null },
+        "format": "mp4",
+    });
+    let values = download.as_object_mut().unwrap();
+    values.extend(change.as_object().unwrap().clone());
+    download.to_string().into_bytes()
+}
+
+#[test]
+fn downloads_are_off_by_default() {
+    let client = Client::start(|_| {});
+    assert_eq!(client.state()["downloads"], false);
+    let address = br#"{ "url": "https://example.com/" }"#;
+    for answer in [
+        client.post("/api/look-up", address),
+        client.post("/api/downloads", &new_download(json!({}))),
+    ] {
+        assert_eq!(
+            (answer.0, &answer.1["code"]),
+            (403, &json!("downloads_off"))
+        );
+    }
+}
+
+#[test]
+fn checks_the_options_of_a_download() {
+    let client = Client::with_downloads(|_| {}, true);
+    assert_eq!(client.state()["downloads"], true);
+    let (_, answer) = client.post("/api/look-up", br#"{ "url": "file:///etc/passwd" }"#);
+    assert_eq!(answer["code"], "download_invalid_url");
+    for (change, code) in [
+        (json!({ "source": { "url": "x" } }), "download_invalid_url"),
+        (json!({ "format": "exe" }), "invalid_options"),
+        (json!({ "subtitles": "../en" }), "invalid_options"),
+        (json!({ "compress": "tiny" }), "invalid_options"),
+        (
+            json!({ "format": "webm", "thumbnail": "embedded" }),
+            "invalid_options",
+        ),
+    ] {
+        let (_, answer) = client.post("/api/downloads", &new_download(change));
+        assert_eq!(answer["code"], code);
+    }
+}
+
+#[test]
+#[ignore = "needs yt-dlp and FFmpeg"]
+fn downloads_stay_away_from_this_computer() {
+    let client = Client::with_downloads(|_| {}, true);
+    // The page itself is a good target, because it listens there.
+    let address = json!({ "url": client.url("/") }).to_string();
+    let (_, answer) = client.post("/api/look-up", address.as_bytes());
+    assert_eq!(answer["code"], "download_not_public", "{answer}");
+    let download = new_download(json!({ "source": { "url": client.url("/") } }));
+    assert_eq!(client.post("/api/downloads", &download).0, 200);
+    let state = client.wait_until_finished();
+    let job = &state["jobs"][0];
+    assert_eq!(job["name"], "Clip");
+    assert_eq!(job["error"]["code"], "download_not_public", "{state}");
+}
+
+/// A PDF with empty pages. The width tells the pages apart.
+fn document(pages: usize) -> Vec<u8> {
+    let kids: String = (0..pages)
+        .map(|page| format!("{} 0 R ", page + 3))
+        .collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        format!("<< /Type /Pages /Kids [{kids}] /Count {pages} >>"),
+    ];
+    objects.extend((1..=pages).map(|page| {
+        let width = 100 + page;
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} 100] >>")
+    }));
+    let mut text = String::from("%PDF-1.4\n");
+    let mut offsets = String::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets += &format!("{:010} 00000 n \n", text.len());
+        text += &format!("{} 0 obj\n{object}\nendobj\n", index + 1);
+    }
+    let (start, size) = (text.len(), objects.len() + 1);
+    text += &format!(
+        "xref\n0 {size}\n0000000000 65535 f \n{offsets}trailer\n\
+         << /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
+    );
+    text.into_bytes()
+}
+
+#[test]
+fn edits_documents() {
+    let client = Client::start(|_| {});
+    let first = client.upload("a.pdf", &document(3));
+    let second = client.upload("b.pdf", &document(2));
+    let run = |files: &[u64], mut options: Value| {
+        options["files"] = json!(files);
+        let (status, answer) = client.post("/api/jobs", options.to_string().as_bytes());
+        if status != 200 {
+            return answer["code"].clone();
+        }
+        let state = client.wait_until_finished();
+        let job = state["jobs"].as_array().unwrap().last().unwrap().clone();
+        match job["status"].as_str() {
+            Some("failed") => job["error"]["code"].clone(),
+            _ => job["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|file| file["name"].clone())
+                .collect(),
+        }
+    };
+    let merge = json!({ "action": "merge-pdf" });
+    assert_eq!(
+        run(&[second, first], merge.clone()),
+        json!(["b-merged.pdf"])
+    );
+    assert_eq!(run(&[first], merge), "invalid_options");
+    let split = |by, value| json!({ "action": "split-pdf", "by": by, "value": value });
+    assert_eq!(run(&[first], split("every", "0")), "invalid_page_count");
+    assert_eq!(run(&[first], split("ranges", "x")), "invalid_pages");
+    let names = run(&[first], split("every", "2"));
+    assert_eq!(names.as_array().unwrap().len(), 2, "{names}");
+    let job = client.state()["jobs"].as_array().unwrap().last().unwrap()["id"].clone();
+    let mut archive = client.get(&format!("/api/jobs/{job}/results.zip"));
+    assert!(
+        archive.headers()["content-disposition"]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment; filename=\"a.zip\"")
+    );
+    let archive = archive.body_mut().read_to_vec().unwrap();
+    assert_eq!(zip::ZipArchive::new(Cursor::new(archive)).unwrap().len(), 2);
+    for options in [
+        json!({ "action": "keep-pages", "pages": "3,1" }),
+        json!({ "action": "delete-pages", "pages": "2" }),
+        json!({ "action": "rotate-pages", "rotate_pages": "", "degrees": "90" }),
+    ] {
+        assert_eq!(run(&[first], options), json!(["a-edited.pdf"]));
+    }
+    let images = |pages| json!({ "action": "to-images", "image_pages": pages, "format": "png", "dpi": "72" });
+    let names = run(&[first], images(""));
+    assert_eq!(
+        names,
+        json!(["a-page-1.png", "a-page-2.png", "a-page-3.png"])
+    );
+    assert_eq!(run(&[first], images("2")), json!(["a-page-2.png"]));
+    let photo = client.upload("c.jpg", &photo(50, ImageFormat::Jpeg));
+    let to_pdf = json!({ "action": "to-pdf", "paper": "a4", "orientation": "auto", "margin": "5" });
+    let names = run(&[photo, photo], to_pdf.clone());
+    assert_eq!(names.as_array().unwrap().len(), 1, "{names}");
+    assert_eq!(run(&[photo, first], to_pdf), "invalid_options");
+    // Two files need two jobs, unless the action joins them.
+    let options = json!({ "action": "delete-pages", "pages": "2" });
+    assert_eq!(run(&[first, second], options), "invalid_options");
+}
+
+#[test]
+fn protects_documents() {
+    let client = Client::start(|_| {});
+    let file = client.upload("a.pdf", &document(1));
+    let actions = client.state()["files"][0]["actions"].to_string();
+    assert!(actions.contains("lock-pdf") && !actions.contains("unlock-pdf"));
+    let lock = |password| {
+        json!({ "action": "lock-pdf", "new_password": password, "allow_print": true,
+            "allow_copy": false })
+    };
+    assert_eq!(client.run(file, lock("")).1["code"], "no_password");
+    assert_eq!(client.run(file, lock("secret")).0, 200);
+    let state = client.wait_until_finished();
+    assert!(!state.to_string().contains("secret"));
+    let result = client.get(&format!("/api/jobs/{}/results/0", state["jobs"][0]["id"]));
+    let locked = client.upload("b.pdf", &result.into_body().read_to_vec().unwrap());
+    let state = client.state();
+    assert_eq!(state["files"][1]["locked"], true);
+    assert!(
+        state["files"][1]["actions"]
+            .to_string()
+            .contains("unlock-pdf")
+    );
+
+    let unlock = |password: Value| json!({ "action": "unlock-pdf", "password": password });
+    assert_eq!(
+        client.run(locked, unlock("".into())).1["code"],
+        "no_password"
+    );
+    for (password, code) in [("wrong", json!("wrong_password")), ("secret", Value::Null)] {
+        assert_eq!(client.run(locked, unlock(password.into())).0, 200);
+        let state = client.wait_until_finished();
+        let job = state["jobs"].as_array().unwrap().last().unwrap();
+        assert_eq!(job["error"]["code"], code, "{state}");
+    }
+    let clean = json!({ "action": "remove-metadata", "password": "secret" });
+    assert_eq!(client.run(locked, clean).0, 200);
+    let state = client.wait_until_finished();
+    assert_eq!(
+        state["jobs"].as_array().unwrap().last().unwrap()["status"],
+        "done"
+    );
 }

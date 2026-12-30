@@ -7,6 +7,7 @@
 mod access;
 mod action;
 mod api;
+mod download;
 mod error;
 mod folder;
 mod server;

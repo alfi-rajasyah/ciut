@@ -1,6 +1,5 @@
-import { TEXT } from "./text.js";
-
-const $ = (id) => document.getElementById(id);
+import { $, errorText, formatSize, make, offline, request, setText, text } from "./common.js";
+import { renderDownload, setUpDownloads } from "./download.js";
 
 const TIMES = [
   { name: "start", example: "1:30" },
@@ -26,17 +25,48 @@ const FIELDS = {
   "convert-image": [{ name: "format", choices: ["jpg", "png", "webp", "avif"] }],
   rotate: [{ name: "degrees", choices: ["90", "270", "180"] }],
   crop: [{ name: "part", example: "16:9" }],
+  "merge-pdf": [],
+  "split-pdf": [
+    { name: "by", choices: ["every", "ranges"] },
+    { name: "value", example: "1" },
+  ],
+  "keep-pages": [{ name: "pages", example: "1-3,8,10-" }],
+  "delete-pages": [{ name: "pages", example: "1-3,8,10-" }],
+  "rotate-pages": [
+    { name: "rotate_pages", example: "1-3,8" },
+    { name: "degrees", choices: ["90", "270", "180"] },
+  ],
+  "lock-pdf": [
+    { name: "new_password", secret: true },
+    { name: "repeat", secret: true },
+    { name: "allow_print", choices: [true, false] },
+    { name: "allow_copy", choices: [true, false] },
+  ],
+  "unlock-pdf": [],
+  "to-images": [
+    { name: "image_pages", example: "1-3,8" },
+    { name: "format", choices: ["jpg", "png"] },
+    { name: "dpi", choices: ["150", "72", "300", "600"] },
+  ],
+  "to-pdf": [
+    { name: "paper", choices: ["a4", "image", "a3", "a5", "letter", "legal"] },
+    { name: "orientation", choices: ["auto", "portrait", "landscape"] },
+    { name: "margin", choices: ["0", "5", "10", "20"] },
+  ],
   "remove-metadata": [],
 };
+/** All files become one result. */
+const JOINS = ["merge-pdf", "to-pdf"];
 const PARALLEL_UPLOADS = 2;
 
 /** What the server knows, from its last event. */
 let server;
-let text = TEXT.en;
 let nextUpload = 1;
 /** Files that the server does not have, or not completely. */
 let uploads = [];
 const unselected = new Set();
+/** The files in the order of the page. New ones go to the end. */
+let order = [];
 const form = { action: "compress", values: {} };
 for (const [action, fields] of Object.entries(FIELDS)) {
   form.values[action] = Object.fromEntries(fields.map(({ name, choices }) => [name, choices?.[0] ?? ""]));
@@ -46,40 +76,17 @@ let holding = 0;
 
 // Server
 
-class ServerError extends Error {
-  constructor({ code, message }) {
-    super(message);
-    this.code = code;
-  }
-}
-/** Translates when it is shown, so it follows the language. */
-function errorText(error) {
-  const translation = text.errors[error.code] ?? error.message;
-  return typeof translation === "function" ? translation(formatSize(error.smallest)) : translation;
-}
-const offline = () => new ServerError({ code: "offline" });
-
-async function request(method, path, body) {
-  const response = await fetch(path, {
-    method,
-    headers: body && { "content-type": "application/json" },
-    body: body && JSON.stringify(body),
-  }).catch(() => {
-    throw offline();
-  });
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({ code: "unknown", message: response.statusText }));
-    throw new ServerError(error);
-  }
-}
-
 const events = new EventSource("/api/events");
 events.onmessage = ({ data }) => {
   const isFirst = !server;
   server = JSON.parse(data);
+  const ids = server.files.map((file) => file.id);
+  order = [...order.filter((id) => ids.includes(id)), ...ids.filter((id) => !order.includes(id))];
+  server.files.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
   $("offline").hidden = true;
   if (isFirst) {
     form.values.compress.preset = server.preset;
+    if (server.downloads) setUpDownloads(createJobs);
     setLanguage(localStorage.getItem("language") ?? server.language);
   } else {
     render();
@@ -183,32 +190,51 @@ $("form").onsubmit = async (event) => {
   const files = selectedFiles();
   const action = currentAction();
   if (!files.length || !action) return;
-  const job = { action, ...form.values[action] };
+  const { repeat, ...options } = { action, ...form.values[action] };
+  if (repeat !== undefined && repeat !== options.new_password) return showProblem({ code: "passwords_differ" });
+  if (!$("password").parentElement.hidden) options.password = $("password").value;
   showProblem();
   // The next click must not run the same files again.
   for (const file of files) unselected.add(file.id);
-  holding += files.length;
-  for (const [index, file] of files.entries()) {
-    try {
-      await createJob({ file: file.id, ...job });
-      holding--;
-    } catch (error) {
-      // The other files would have the same problem.
-      const left = files.slice(index);
-      for (const other of left) unselected.delete(other.id);
-      holding -= left.length;
-      showProblem(error);
-      break;
-    } finally {
-      render();
-    }
-  }
+  const ids = files.map((file) => file.id);
+  const groups = JOINS.includes(action) ? [ids] : ids.map((id) => [id]);
+  const jobs = groups.map((group) => ({ files: group, ...options }));
+  const left = [...groups];
+  await createJobs("/api/jobs", jobs, () => left.shift()).then(forgetPasswords, (error) => {
+    for (const id of left.flat()) unselected.delete(id);
+    showProblem(error);
+  });
+  render();
 };
 
-async function createJob(job) {
+function forgetPasswords() {
+  Object.assign(form.values["lock-pdf"], { new_password: "", repeat: "" });
+  for (const input of $("form").querySelectorAll("input[type=password]")) input.value = "";
+}
+
+/** Creates one job after the other, and waits while the queue is full. */
+async function createJobs(path, jobs, onCreated = () => {}) {
+  holding += jobs.length;
+  let left = jobs.length;
+  try {
+    for (const job of jobs) {
+      await createJob(path, job);
+      onCreated();
+      holding--;
+      left--;
+      render();
+    }
+  } finally {
+    // The other jobs would have the same problem.
+    holding -= left;
+    render();
+  }
+}
+
+async function createJob(path, job) {
   for (;;) {
     try {
-      return await request("POST", "/api/jobs", job);
+      return await request("POST", path, job);
     } catch (error) {
       if (error.code !== "queue_full") throw error;
       await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -245,7 +271,9 @@ $("select-all").onchange = ({ target }) => {
 function commonActions() {
   const files = selectedFiles();
   if (!files.length) return [];
-  return Object.keys(FIELDS).filter((action) => files.every((file) => file.actions.includes(action)));
+  return Object.keys(FIELDS)
+    .filter((action) => action !== "merge-pdf" || files.length > 1)
+    .filter((action) => files.every((file) => file.actions.includes(action)));
 }
 
 function currentAction() {
@@ -254,42 +282,27 @@ function currentAction() {
 }
 
 $("language").onclick = () => {
-  const language = text === TEXT.en ? "id" : "en";
+  const language = document.documentElement.lang === "en" ? "id" : "en";
   localStorage.setItem("language", language);
   setLanguage(language);
 };
 
 function setLanguage(language) {
-  text = TEXT[language] ?? TEXT.en;
-  document.documentElement.lang = text === TEXT.id ? "id" : "en";
+  setText(language);
+  document.documentElement.lang = text.language;
   for (const element of document.querySelectorAll("[data-text]")) {
     element.textContent = text[element.dataset.text];
   }
   $("language").textContent = text.other;
-  $("language").lang = text === TEXT.id ? "en" : "id";
+  $("language").lang = text.language === "id" ? "en" : "id";
   $("accepted").textContent = text.accepted(formatSize(server.max_upload).replace(".0", ""));
   // These elements keep the texts that they were created with.
   for (const id of ["files", "jobs", "actions"]) $(id).replaceChildren();
+  renderDownload();
   render();
 }
 
 // Drawing
-
-/** Creates an element. Properties in `data` keep their names, and children can be text. */
-function make(tag, data = {}, ...children) {
-  const element = Object.assign(document.createElement(tag), data);
-  element.append(...children);
-  return element;
-}
-
-/** Sizes as in the rest of Ciut: powers of 1000 and one decimal. */
-function formatSize(bytes) {
-  if (bytes < 1000) return `${bytes} B`;
-  for (const unit of ["KB", "MB", "GB"]) {
-    bytes /= 1000;
-    if (bytes < 999.95 || unit === "GB") return `${bytes.toFixed(1)} ${unit}`;
-  }
-}
 
 /** Keeps one child for each item, so focus and animations survive an update. */
 function updateList(list, items, create) {
@@ -327,7 +340,14 @@ function createFile(first) {
   const state = make("span", { className: "size" });
   const remove = make("button", { type: "button", className: "quiet", ariaLabel: text.removeName(first.name) }, text.remove);
   const name = make("span", { className: "name" }, first.name);
-  const row = make("li", {}, make("label", { className: "check" }, box, name), state, remove);
+  const up = make("button", { type: "button", className: "quiet up", ariaLabel: text.moveUpName(first.name) }, text.moveUp);
+  up.onclick = () => {
+    moveUp(first.id);
+    // The browser drops the focus when the row moves.
+    if (up.disabled) remove.focus();
+    else up.focus();
+  };
+  const row = make("li", {}, make("label", { className: "check" }, box, name), state, up, remove);
   row.update = (file) => {
     box.disabled = Boolean(file.file);
     box.checked = !file.file && !unselected.has(file.id);
@@ -339,10 +359,19 @@ function createFile(first) {
     state.classList.toggle("error", Boolean(file.error));
     state.textContent =
       file.error ? errorText(file.error) : file.file ? text.sending(file.percent) : formatSize(file.bytes);
-    remove.disabled = server.jobs.some((job) => job.file === file.id && !isFinished(job));
+    up.hidden = Boolean(file.file) || !JOINS.includes(currentAction()) || server.files.length < 2;
+    up.disabled = order[0] === file.id;
+    remove.disabled = server.jobs.some((job) => job.files.includes(file.id) && !isFinished(job));
     remove.onclick = () => removeFile(file);
   };
   return row;
+}
+
+function moveUp(id) {
+  const index = order.indexOf(id);
+  order.splice(index - 1, 0, ...order.splice(index, 1));
+  server.files.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  render();
 }
 
 function renderForm(selected) {
@@ -356,6 +385,8 @@ function renderForm(selected) {
     child.querySelector("input").checked = isCurrent;
     child.querySelector(".fields")?.toggleAttribute("hidden", !isCurrent);
   }
+  const isLocked = selectedFiles().some((file) => file.locked);
+  $("password").parentElement.hidden = !current || !(isLocked || current === "unlock-pdf");
   $("run").disabled = !current;
   $("run").textContent = current ? text.run[current](selected) : text.runNone;
 }
@@ -376,14 +407,14 @@ function createAction({ id }) {
   return element;
 }
 
-function createField(action, { name, choices, example }) {
+function createField(action, { name, choices, example, secret }) {
   const label = text.fields[name];
   const values = form.values[action];
   if (!choices) {
     const input = make("input", {
-      type: "text",
-      placeholder: example,
-      autocomplete: "off",
+      type: secret ? "password" : "text",
+      placeholder: example ?? "",
+      autocomplete: secret ? "new-password" : "off",
       value: values[name],
       oninput: () => {
         values[name] = input.value;
@@ -406,7 +437,7 @@ function createField(action, { name, choices, example }) {
     return make("label", { className: "check" }, radio, description);
   });
   // Long descriptions need a line each.
-  const className = choices.some((choice) => text.choices[name]?.[choice][1]) ? "field" : "field short";
+  const className = choices.some((choice) => text.choices[name]?.[choice]?.[1]) ? "field" : "field short";
   return make("fieldset", { className }, make("legend", {}, label), ...options);
 }
 
@@ -464,7 +495,7 @@ function createJobRow() {
     buttons.replaceChildren(...jobButtons(job));
     if (isFinished(job)) {
       for (const warning of job.warnings) {
-        row.append(make("p", { className: "warning" }, `${text.warning}: ${warning}`));
+        row.append(make("p", { className: "warning" }, `${text.warning}: ${text.warnings?.[warning] ?? warning}`));
       }
     }
   };
@@ -498,9 +529,17 @@ function jobButtons(job) {
     return [make("button", cancel, text.cancel)];
   }
   const remove = { type: "button", className: "quiet", ariaLabel: text.removeName(job.name), onclick: () => removeJob(job) };
-  const downloads = (job.results ?? []).map((result, index) => {
+  const results = job.results ?? [];
+  const types = results.map((result) => result.name.split(".").pop().toUpperCase());
+  if (new Set(types).size < types.length) {
+    const link = { className: "button", href: `/api/jobs/${job.id}/results.zip`, download: "", ariaLabel: text.downloadName(job.name) };
+    return [make("a", link, text.downloadFiles(results.length)), make("button", remove, text.remove)];
+  }
+  const downloads = results.map((result, index) => {
     const link = { className: "button", href: `/api/jobs/${job.id}/results/${index}`, download: result.name, ariaLabel: text.downloadName(result.name) };
-    return make("a", link, text.download);
+    // Tells a video from its subtitles and thumbnail.
+    const type = types.length > 1 ? ` ${types[index]}` : "";
+    return make("a", link, text.download + type);
   });
   return [...downloads, make("button", remove, text.remove)];
 }

@@ -66,6 +66,14 @@ pub struct Text {
     pub created: &'static str,
     pub modified: &'static str,
     pub allow_choices: &'static [&'static str],
+    pub to_images: &'static str,
+    pub to_pdf: &'static str,
+    pub resolution: &'static str,
+    pub paper: &'static str,
+    pub orientation: &'static str,
+    pub margin: &'static str,
+    pub papers: &'static [&'static str],
+    pub orientations: &'static [&'static str],
     pub preset_name: &'static str,
     pub preset_saved: &'static str,
     pub preset_exists: &'static str,
@@ -150,6 +158,8 @@ pub struct Text {
     pub needs_deno: &'static str,
     /// The message for a failed job.
     pub error: fn(&Error) -> String,
+    /// The warning of an engine in this language.
+    pub warning_text: fn(&str) -> String,
     pub too_small: &'static str,
     pub open_title: &'static str,
     pub open_hint: &'static str,
@@ -284,6 +294,14 @@ pub static ENGLISH: Text = Text {
     created: "Created",
     modified: "Changed",
     allow_choices: &["Print and copy", "Print only", "Copy only", "Neither"],
+    to_images: "Save pages as images",
+    to_pdf: "Make a PDF",
+    resolution: "Resolution",
+    paper: "Page size",
+    orientation: "Orientation",
+    margin: "Margin",
+    papers: &["A4", "As large as the image", "A3", "A5", "Letter", "Legal"],
+    orientations: &["Fits each image", "Portrait", "Landscape"],
     preset_name: "Preset name",
     preset_saved: "Preset saved",
     preset_exists: "A preset with this name already exists.",
@@ -365,6 +383,7 @@ pub static ENGLISH: Text = Text {
     needs_yt_dlp: "for downloads",
     needs_deno: "for downloads from some sites",
     error: |error| error.to_string(),
+    warning_text: str::to_owned,
     too_small: "Ciut needs a larger terminal (80 x 24).",
     open_title: "Open a file or folder",
     open_hint: "Type or paste a path, then press Enter.",
@@ -578,6 +597,14 @@ pub static INDONESIAN: Text = Text {
         "Salin saja",
         "Tidak keduanya",
     ],
+    to_images: "Simpan halaman jadi gambar",
+    to_pdf: "Jadikan PDF",
+    resolution: "Resolusi",
+    paper: "Ukuran halaman",
+    orientation: "Orientasi",
+    margin: "Margin",
+    papers: &["A4", "Seukuran gambar", "A3", "A5", "Letter", "Legal"],
+    orientations: &["Ikut tiap gambar", "Tegak", "Mendatar"],
     preset_name: "Nama preset",
     preset_saved: "Preset tersimpan",
     preset_exists: "Sudah ada preset dengan nama ini.",
@@ -659,6 +686,7 @@ pub static INDONESIAN: Text = Text {
     needs_yt_dlp: "untuk unduhan",
     needs_deno: "untuk unduhan dari sebagian situs",
     error: error_in_indonesian,
+    warning_text: warning_in_indonesian,
     too_small: "Ciut butuh terminal lebih besar (80 x 24).",
     open_title: "Buka file atau folder",
     open_hint: "Ketik atau tempel path, lalu tekan Enter.",
@@ -835,6 +863,53 @@ fn error_in_indonesian(error: &Error) -> String {
         Error::Crashed => "proses berhenti karena bug di Ciut".into(),
         other => other.to_string(),
     }
+}
+
+/// A warning that is not in the list stays in English.
+fn warning_in_indonesian(warning: &str) -> String {
+    if let Some(language) = warning.strip_prefix("no subtitles in this language: ") {
+        return format!("tidak ada subtitle dalam bahasa ini: {language}");
+    }
+    if let Some(reason) = warning.strip_prefix("saved the download without changes: ") {
+        return format!("unduhan disimpan tanpa perubahan: {reason}");
+    }
+    match warning {
+        "only the first page was used" => "hanya halaman pertama yang dipakai",
+        "the target size is not possible, so this is the smallest result" => {
+            "target ukuran tidak tercapai, jadi ini hasil terkecil"
+        }
+        "only the first audio track is saved" => "hanya trek audio pertama yang disimpan",
+        "the cover image is not kept" => "gambar sampul tidak ikut disimpan",
+        "only the first video track is kept" => "hanya trek video pertama yang disimpan",
+        "this format cannot keep subtitles that are images" => {
+            "format ini tidak bisa menyimpan subtitle berupa gambar"
+        }
+        "the site has no usable thumbnail" => "situs ini tidak punya thumbnail yang bisa dipakai",
+        "the download is already small, so it was saved without changes" => {
+            "unduhan ini sudah kecil, jadi disimpan tanpa perubahan"
+        }
+        "A damaged image in the PDF may still have metadata." => {
+            "Gambar yang rusak di PDF ini mungkin masih punya metadata."
+        }
+        "The result is no longer marked as PDF/A." => "Hasilnya tidak lagi ditandai sebagai PDF/A.",
+        "Some images or fonts could not be read, so they may be missing." => {
+            "Sebagian gambar atau font tidak terbaca, jadi mungkin hilang."
+        }
+        "Only the first image of a file with several images is in the PDF." => {
+            "Kalau satu file berisi beberapa gambar, hanya gambar pertama yang masuk PDF."
+        }
+        "This PDF has a digital signature. The change makes the signature invalid." => {
+            "PDF ini punya tanda tangan digital. Perubahan ini membuatnya tidak sah."
+        }
+        "The original PDF has damaged parts. The result may have them too." => {
+            "PDF asli punya bagian yang rusak. Hasilnya mungkin juga begitu."
+        }
+        "The result has no password, because the first PDF has none." => {
+            "Hasilnya tanpa password, karena PDF pertama tidak punya password."
+        }
+        other => other,
+    }
+    .into()
 }
 
 fn download_error_in_indonesian(error: &DownloadError) -> String {
