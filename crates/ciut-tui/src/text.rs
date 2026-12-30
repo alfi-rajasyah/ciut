@@ -145,6 +145,14 @@ pub struct Text {
     pub cannot_view: &'static str,
     /// After [`Self::cannot_open`] and the name of the file.
     pub document_too_large: &'static str,
+    pub cannot_edit: &'static str,
+    pub cannot_save: &'static str,
+    pub document_saved: &'static str,
+    /// After the name of a file with changes.
+    pub not_saved: &'static str,
+    pub please_wait: &'static str,
+    pub save_changes: &'static str,
+    pub changed_outside: &'static str,
     pub command_hidden: &'static str,
     pub command_reload: &'static str,
     pub command_cancel_all: &'static str,
@@ -179,6 +187,11 @@ pub struct Text {
     pub keys_selected: &'static [Key],
     /// On the page of a Markdown file.
     pub keys_reading: &'static [Key],
+    pub keys_editing: &'static [Key],
+    /// After [`Self::save_changes`].
+    pub keys_unsaved: &'static [Key],
+    /// After [`Self::changed_outside`].
+    pub keys_changed_outside: &'static [Key],
     pub keys_actions: &'static [Key],
     /// On a saved preset.
     pub keys_saved: &'static [Key],
@@ -381,6 +394,13 @@ pub static ENGLISH: Text = Text {
     opening: "Opening",
     cannot_view: "No program can open this.",
     document_too_large: "larger than 300 KB. Press v to open it outside Ciut.",
+    cannot_edit: "This file is not UTF-8 text, so Ciut can only show it.",
+    cannot_save: "Not saved",
+    document_saved: "Saved.",
+    not_saved: "not saved",
+    please_wait: "Please wait...",
+    save_changes: "Save your changes?",
+    changed_outside: "Changed outside Ciut.",
     command_hidden: "Show or hide hidden files",
     command_reload: "Read the folder again",
     command_cancel_all: "Cancel all jobs",
@@ -425,9 +445,22 @@ pub static ENGLISH: Text = Text {
     ],
     keys_reading: &[
         ("Esc", "back"),
+        ("e", "edit"),
         ("Up/Down", "scroll"),
         ("Space", "next page"),
         ("v", "open outside Ciut"),
+    ],
+    keys_editing: &[
+        ("Ctrl+S", "save"),
+        ("Esc", "stop editing"),
+        ("Ctrl+Z", "undo"),
+        ("Ctrl+Y", "redo"),
+    ],
+    keys_unsaved: &[("y", "save"), ("n", "drop them"), ("Esc", "go back")],
+    keys_changed_outside: &[
+        ("o", "overwrite"),
+        ("d", "drop my changes"),
+        ("Esc", "go back"),
     ],
     keys_selected: &[
         ("Space", "remove"),
@@ -708,6 +741,13 @@ pub static INDONESIAN: Text = Text {
     opening: "Membuka",
     cannot_view: "Tidak ada aplikasi yang bisa membuka ini.",
     document_too_large: "lebih dari 300 KB. Tekan v untuk membukanya di luar Ciut.",
+    cannot_edit: "File ini bukan teks UTF-8, jadi Ciut hanya bisa menampilkannya.",
+    cannot_save: "Tidak tersimpan",
+    document_saved: "Tersimpan.",
+    not_saved: "belum disimpan",
+    please_wait: "Mohon tunggu...",
+    save_changes: "Simpan perubahan?",
+    changed_outside: "Berubah di luar Ciut.",
     command_hidden: "Tampilkan atau sembunyikan file tersembunyi",
     command_reload: "Baca ulang folder",
     command_cancel_all: "Batalkan semua proses",
@@ -752,9 +792,22 @@ pub static INDONESIAN: Text = Text {
     ],
     keys_reading: &[
         ("Esc", "kembali"),
+        ("e", "edit"),
         ("Up/Down", "gulir"),
-        ("Space", "halaman berikutnya"),
+        ("Space", "berikutnya"),
         ("v", "buka di luar Ciut"),
+    ],
+    keys_editing: &[
+        ("Ctrl+S", "simpan"),
+        ("Esc", "selesai edit"),
+        ("Ctrl+Z", "urungkan"),
+        ("Ctrl+Y", "ulangi"),
+    ],
+    keys_unsaved: &[("y", "simpan"), ("n", "buang"), ("Esc", "kembali")],
+    keys_changed_outside: &[
+        ("o", "timpa"),
+        ("d", "buang editan saya"),
+        ("Esc", "kembali"),
     ],
     keys_selected: &[
         ("Space", "lepas"),
@@ -1012,6 +1065,7 @@ mod tests {
                 text.keys_file,
                 text.keys_selected,
                 text.keys_reading,
+                text.keys_editing,
                 text.keys_actions,
                 text.keys_saved,
                 text.keys_options,
@@ -1025,6 +1079,16 @@ mod tests {
                     .map(|(key, does)| key.len() + does.len() + 4)
                     .sum();
                 assert!(width - 3 < 80, "{width} {keys:?}");
+            }
+            for (question, keys) in [
+                (text.save_changes, text.keys_unsaved),
+                (text.changed_outside, text.keys_changed_outside),
+            ] {
+                let width: usize = keys
+                    .iter()
+                    .map(|(key, does)| key.len() + does.len() + 4)
+                    .sum();
+                assert!(question.len() + width < 80, "{question}");
             }
             for (_, does) in text.help {
                 assert!(does.len() <= 41, "{does}");

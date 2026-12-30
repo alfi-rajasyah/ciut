@@ -63,6 +63,26 @@ enum Target {
 }
 
 impl OutputFile {
+    fn new(folder: &Path, extension: &str, target: Target, mode: Option<u32>) -> Result<Self> {
+        let suffix = format!(".{extension}");
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".ciut-").suffix(&suffix);
+        // Without an input there is nothing to copy the permissions from, so use the defaults of
+        // the system. Otherwise the temporary file stays private until it is saved.
+        #[cfg(unix)]
+        if mode.is_none() {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o666));
+        }
+        let (file, temp) = NamedTempFile::into_parts(builder.tempfile_in(folder)?);
+        Ok(Self {
+            file: Some(file),
+            temp,
+            target,
+            mode,
+        })
+    }
+
     /// The temporary path, for a program such as FFmpeg that writes the file itself. It has the
     /// extension of the final file, and the file already exists.
     pub fn path(&self) -> &Path {
@@ -307,24 +327,22 @@ impl Plan {
             }
         };
         fs::create_dir_all(&folder)?;
-        let suffix = format!(".{extension}");
-        let mut builder = tempfile::Builder::new();
-        builder.prefix(".ciut-").suffix(&suffix);
-        // Without an input there is nothing to copy the permissions from, so use the defaults of
-        // the system. Otherwise the temporary file stays private until it is saved.
-        #[cfg(unix)]
-        if self.mode.is_none() {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o666));
-        }
-        let (file, temp) = NamedTempFile::into_parts(builder.tempfile_in(&folder)?);
-        Ok(OutputFile {
-            file: Some(file),
-            temp,
-            target,
-            mode: self.mode,
-        })
+        OutputFile::new(&folder, extension, target, self.mode)
     }
+}
+
+/// Replaces the file, or creates it, in one step. The old file stays complete if this fails.
+pub(crate) fn replace(path: &Path, content: &[u8]) -> Result<()> {
+    let mode = if path.exists() {
+        shared_mode(&[path.to_owned()])?
+    } else {
+        None
+    };
+    let target = Target::Replace(path.to_owned());
+    let mut output = OutputFile::new(&folder_of(path), "tmp", target, mode)?;
+    output.write_all(content)?;
+    output.commit()?;
+    Ok(())
 }
 
 fn folder_of(path: &Path) -> PathBuf {
