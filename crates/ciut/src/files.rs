@@ -19,7 +19,7 @@ pub struct Files {
     #[arg(long, value_name = "FOLDER")]
     out: Option<PathBuf>,
 
-    /// Save the result as this file, only for a single input
+    /// Save the result as this file, only for a single result
     #[arg(short, long, value_name = "FILE", conflicts_with = "out")]
     output: Option<PathBuf>,
 
@@ -35,6 +35,20 @@ pub struct Files {
 impl Files {
     pub fn has_destination(&self) -> bool {
         self.out.is_some() || self.output.is_some()
+    }
+
+    /// Makes one result from all files.
+    pub fn run_together(
+        self,
+        action: &'static str,
+        config: &Config,
+        log: &Log,
+        job: impl FnOnce(Vec<PathBuf>, Destination) -> Result<Job, Error>,
+    ) -> ExitCode {
+        let destination = destination(self.output, self.out, config);
+        run_together(action, self.files, self.json, config, log, |files| {
+            job(files, destination)
+        })
     }
 
     /// The files, and whether to print JSON. For commands that save nothing.
@@ -75,6 +89,32 @@ impl Files {
         };
         run::run(items, &options, Interrupt::listen(), log)
     }
+}
+
+/// Runs one job for all files, in their order. `action` is the name of the command in the log.
+pub fn run_together(
+    action: &'static str,
+    files: Vec<PathBuf>,
+    json: bool,
+    config: &Config,
+    log: &Log,
+    job: impl FnOnce(Vec<PathBuf>) -> Result<Job, Error>,
+) -> ExitCode {
+    let inputs: Vec<_> = files.iter().map(|file| file.to_string_lossy()).collect();
+    let item = Item {
+        label: match inputs.as_slice() {
+            [input] => input.to_string(),
+            inputs => format!("{} files", inputs.len()),
+        },
+        json: Map::from_iter([("inputs".into(), inputs.into())]),
+        job: job(files),
+    };
+    let options = Options {
+        action,
+        workers: config.workers(),
+        json,
+    };
+    run::run(vec![item], &options, Interrupt::listen(), log)
 }
 
 /// Where to save, from the values of `--output` and `--out`.

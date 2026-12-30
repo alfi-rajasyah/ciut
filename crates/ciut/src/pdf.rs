@@ -3,10 +3,11 @@
 use std::{path::PathBuf, process::ExitCode, str::FromStr};
 
 use ciut_core::{
-    Config, Destination, Error, Log,
+    Config, Destination, Error, FileKind, Job, Log,
+    image::Format,
     pdf::{
-        Edit, EditMetadata, Merge, Metadata, Organize, PageRange, Pages, Protect, Split, SplitBy,
-        Unlock,
+        Edit, EditMetadata, FromImages, Merge, Metadata, Organize, Orientation, PageRange, Pages,
+        Paper, Protect, Split, SplitBy, ToImages, Unlock,
     },
 };
 use clap::ArgGroup;
@@ -14,9 +15,9 @@ use serde_json::{Map, json};
 
 use crate::{
     exit,
-    files::{Files, destination},
+    files::{self, Files, destination},
     password::Passwords,
-    run::{self, Interrupt, Item, Options, error_json, print_line, printable},
+    run::{error_json, print_line, printable},
 };
 
 #[derive(clap::Args)]
@@ -118,30 +119,12 @@ impl FromStr for Rotation {
 }
 
 pub fn merge(args: MergeArgs, config: &Config, log: &Log) -> ExitCode {
-    let inputs: Vec<_> = args
-        .files
-        .iter()
-        .map(|file| file.to_string_lossy())
-        .collect();
-    let item = Item {
-        label: format!("{} files", inputs.len()),
-        json: Map::from_iter([("inputs".into(), inputs.into())]),
-        job: args
-            .files
-            .iter()
-            .map(|file| args.passwords.get(file))
-            .collect::<Result<_, _>>()
-            .map(|passwords| {
-                let destination = destination(args.output, args.out, config);
-                Merge { passwords }.job(args.files, destination)
-            }),
-    };
-    let options = Options {
-        action: "merge",
-        workers: config.workers(),
-        json: args.json,
-    };
-    run::run(vec![item], &options, Interrupt::listen(), log)
+    files::run_together("merge", args.files, args.json, config, log, |files| {
+        let passwords = files.iter().map(|file| args.passwords.get(file));
+        let passwords = passwords.collect::<Result<_, _>>()?;
+        let destination = destination(args.output, args.out, config);
+        Ok(Merge { passwords }.job(files, destination))
+    })
 }
 
 pub fn split(args: SplitArgs, config: &Config, log: &Log) -> ExitCode {
@@ -322,6 +305,123 @@ pub fn metadata(args: MetadataArgs, config: &Config, log: &Log) -> ExitCode {
             Ok(EditMetadata { password, ..change }.job(input, destination))
         },
     )
+}
+
+/// The options of `ciut convert` for PDFs.
+#[derive(clap::Args)]
+pub struct ConvertOptions {
+    /// From PDF: only these pages, such as 1-3,8,10-
+    #[arg(long, value_name = "PAGES", allow_hyphen_values = true)]
+    pages: Option<Pages>,
+
+    /// From PDF: dots per inch of the images, 150 if not set
+    #[arg(long)]
+    dpi: Option<u16>,
+
+    /// From PDF: JPG quality from 1 to 100, 85 if not set
+    #[arg(long)]
+    quality: Option<u8>,
+
+    #[command(flatten)]
+    passwords: Passwords,
+
+    /// To PDF: a3, a4, a5, letter, legal, or image for pages as large as each image. a4 if not
+    /// set
+    #[arg(long, value_parser = parse_paper)]
+    paper: Option<Paper>,
+
+    /// To PDF: portrait or landscape. Without it, each page fits its image
+    #[arg(long, value_parser = parse_orientation)]
+    orientation: Option<Orientation>,
+
+    /// To PDF: empty space on each side in millimeters
+    #[arg(long, value_name = "MM")]
+    margin: Option<f64>,
+}
+
+fn parse_paper(text: &str) -> Result<Paper, &'static str> {
+    Ok(match text.to_ascii_lowercase().as_str() {
+        "image" => Paper::Image,
+        "a3" => Paper::A3,
+        "a4" => Paper::A4,
+        "a5" => Paper::A5,
+        "letter" => Paper::Letter,
+        "legal" => Paper::Legal,
+        _ => return Err("expected a3, a4, a5, letter, legal, or image"),
+    })
+}
+
+fn parse_orientation(text: &str) -> Result<Orientation, &'static str> {
+    Ok(match text.to_ascii_lowercase().as_str() {
+        "portrait" => Orientation::Portrait,
+        "landscape" => Orientation::Landscape,
+        _ => return Err("expected portrait or landscape"),
+    })
+}
+
+impl ConvertOptions {
+    /// Fails if there is an option that does not fit the conversion.
+    pub fn check(&self, from_pdf: bool, to_pdf: bool) -> Result<(), Error> {
+        let from = self.pages.is_some() || self.dpi.is_some() || self.quality.is_some();
+        let to = self.paper.is_some() || self.orientation.is_some() || self.margin.is_some();
+        if from && !from_pdf {
+            return Err(Error::InvalidOptions(
+                "--pages, --dpi, and --quality are only to convert from PDF".into(),
+            ));
+        }
+        if to && !to_pdf {
+            return Err(Error::InvalidOptions(
+                "--paper, --orientation, and --margin are only to convert to PDF".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn pdf_to_images(
+        &self,
+        input: PathBuf,
+        format: Format,
+        destination: Destination,
+    ) -> Result<Job, Error> {
+        let one_page = self.pages.as_ref().is_some_and(
+            |pages| matches!(pages.0.as_slice(), [page] if page.to == Some(page.from)),
+        );
+        if !one_page && matches!(destination, Destination::File(_)) {
+            return Err(Error::InvalidOptions(
+                "--output needs a single page with --pages, use --out for a folder".into(),
+            ));
+        }
+        let default = ToImages::default();
+        let task = ToImages {
+            pages: self.pages.clone(),
+            dpi: self.dpi.unwrap_or(default.dpi),
+            format,
+            quality: self.quality.unwrap_or(default.quality),
+            password: self.passwords.get(&input)?,
+        };
+        Ok(task.job(input, destination))
+    }
+
+    pub fn images_to_pdf(
+        &self,
+        inputs: Vec<PathBuf>,
+        destination: Destination,
+    ) -> Result<Job, Error> {
+        if inputs
+            .iter()
+            .any(|input| FileKind::from_path(input) != Some(FileKind::Image))
+        {
+            return Err(Error::InvalidOptions(
+                "only images can be converted to PDF".into(),
+            ));
+        }
+        let task = FromImages {
+            paper: self.paper.unwrap_or_default(),
+            orientation: self.orientation.unwrap_or_default(),
+            margin: self.margin.unwrap_or_default(),
+        };
+        Ok(task.job(inputs, destination))
+    }
 }
 
 fn show_metadata(files: Files, passwords: &Passwords) -> ExitCode {

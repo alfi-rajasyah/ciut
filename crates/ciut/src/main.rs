@@ -38,7 +38,7 @@ struct Cli {
 enum Command {
     /// Make PDFs, images, videos, and audio files smaller.
     Compress(compress::Args),
-    /// Change the format of images, video, and audio files.
+    /// Change the format of images, video, and audio files, or convert from and to PDF.
     Convert(convert::Args),
     /// Change the size of images.
     Resize(image::ResizeArgs),
