@@ -17,6 +17,7 @@ use crate::{
     actions::{Action, Options, Run},
     browser::{self, Browser, Entry, File},
     commands::Command,
+    document::Problem,
     download::{Dialog, LookUp, Request, Step},
     jobs::{Item, Jobs},
     line_edit::{LineEdit, command_key, is_plain},
@@ -83,6 +84,9 @@ pub type SaveSettings = fn(&dyn Fn(&mut Config)) -> Result<Config, ConfigError>;
 /// Opens a file or folder in another program, and calls [`Model::cannot_view`] if that fails.
 pub type View = Box<dyn Fn(PathBuf)>;
 
+/// Reads a Markdown file, and then opens it or calls [`Model::cannot_read`].
+pub type ReadDocument = Box<dyn Fn(PathBuf)>;
+
 pub struct Setup {
     pub folder: PathBuf,
     pub config: Config,
@@ -91,6 +95,7 @@ pub struct Setup {
     pub save_settings: SaveSettings,
     pub look_up: LookUp,
     pub view: View,
+    pub read_document: ReadDocument,
 }
 
 pub struct Model {
@@ -99,6 +104,7 @@ pub struct Model {
     save_settings: SaveSettings,
     look_up: LookUp,
     view: View,
+    read_document: ReadDocument,
     /// Number of lookups so far, so that an old answer does not count as a new one.
     lookups: u64,
     /// Whether the user has seen that not every download is allowed.
@@ -132,6 +138,7 @@ impl Model {
             save_settings: setup.save_settings,
             look_up: setup.look_up,
             view: setup.view,
+            read_document: setup.read_document,
             lookups: 0,
             reminder_seen: config.download_reminder_seen,
             browser: Browser::new(setup.folder)?,
@@ -511,7 +518,7 @@ impl Model {
         !self.shows_selection && matches!(entry, Some(Entry::Parent | Entry::Folder(_)))
     }
 
-    /// Opens the folder under the cursor, or the file in another program. Never runs an action, so
+    /// Opens the folder or Markdown file under the cursor, or another file in its program. Never runs an action, so
     /// that one key too many changes nothing.
     fn enter(&mut self) {
         match self.browser.current() {
@@ -521,8 +528,21 @@ impl Model {
                 let result = self.browser.open(path.clone());
                 self.report(result);
             }
+            Some(Entry::Document { path, .. }) => (self.read_document)(path.clone()),
             _ => self.view_current(),
         }
+    }
+
+    pub fn cannot_read(&mut self, path: &Path, problem: &Problem) {
+        let reason = match problem {
+            Problem::TooLarge => self.text.document_too_large.to_owned(),
+            Problem::System(error) => error.to_string(),
+        };
+        let (text, name) = (self.text.cannot_open, browser::name(path));
+        self.notice = Some(Notice {
+            text: format!("{text} {name}: {reason}"),
+            is_error: true,
+        });
     }
 
     fn command(&mut self, command: Command) {
@@ -601,16 +621,20 @@ impl Model {
         } else {
             match self.browser.current()? {
                 Entry::Parent => self.browser.folder().parent(),
-                Entry::Folder(path) => Some(path),
+                Entry::Folder(path) | Entry::Document { path, .. } => Some(path),
                 Entry::File(file) => Some(&file.path),
             }
         }
     }
 
     fn view_current(&mut self) {
-        let Some(path) = self.viewable().map(Path::to_owned) else {
-            return;
-        };
+        if let Some(path) = self.viewable().map(Path::to_owned) {
+            self.view(path);
+        }
+    }
+
+    /// Opens a file or folder in another program.
+    pub fn view(&mut self, path: PathBuf) {
         let name = browser::name(&path);
         let exists = path.exists();
         self.notice = Some(Notice {
@@ -694,7 +718,21 @@ impl Model {
         }
     }
 
+    fn is_at_document(&self) -> bool {
+        matches!(self.browser.current(), Some(Entry::Document { .. }))
+    }
+
+    fn report_no_action_for_document(&mut self) {
+        self.notice = Some(Notice {
+            text: self.text.only_opens.into(),
+            is_error: true,
+        });
+    }
+
     fn report_no_action(&mut self) {
+        if self.selection.is_empty() && self.is_at_document() {
+            return self.report_no_action_for_document();
+        }
         let text = if self.targets().is_empty() {
             self.text.select_first
         } else {
@@ -747,7 +785,9 @@ impl Model {
             }
             return;
         }
-        if let Some(Entry::File(file)) = self.browser.current() {
+        if self.is_at_document() {
+            self.report_no_action_for_document();
+        } else if let Some(Entry::File(file)) = self.browser.current() {
             let file = file.clone();
             if self.is_selected(&file) {
                 self.selection.retain(|other| other.path != file.path);

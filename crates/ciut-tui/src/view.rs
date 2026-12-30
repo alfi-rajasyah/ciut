@@ -231,6 +231,11 @@ impl Screen {
             Entry::Parent => Row::text(format!("../  {}", self.model.text.parent_folder)),
             Entry::Folder(path) => Row::text(format!("{}/", browser::name(path))),
             Entry::File(file) => self.file_row(file),
+            Entry::Document { path, bytes } => Row {
+                mark: false,
+                name: browser::name(path),
+                detail: format_size(*bytes),
+            },
         }
     }
 
@@ -1112,7 +1117,7 @@ fn duration(duration: Duration) -> String {
 }
 
 /// Replaces characters that could change the terminal or fake a file extension.
-fn clean(text: &str) -> String {
+pub fn clean(text: &str) -> String {
     text.replace(
         |c: char| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'),
         "?",

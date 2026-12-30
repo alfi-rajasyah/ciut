@@ -7,6 +7,8 @@ pub struct Text {
     pub actions: &'static str,
     pub selected_files: &'static str,
     pub no_actions: &'static str,
+    /// For a Markdown file.
+    pub only_opens: &'static str,
     pub select_first: &'static str,
     pub compress: &'static str,
     pub compress_to_size: &'static str,
@@ -141,6 +143,8 @@ pub struct Text {
     pub command_view: &'static str,
     pub opening: &'static str,
     pub cannot_view: &'static str,
+    /// After [`Self::cannot_open`] and the name of the file.
+    pub document_too_large: &'static str,
     pub command_hidden: &'static str,
     pub command_reload: &'static str,
     pub command_cancel_all: &'static str,
@@ -173,6 +177,8 @@ pub struct Text {
     /// With the cursor on a file.
     pub keys_file: &'static [Key],
     pub keys_selected: &'static [Key],
+    /// On the page of a Markdown file.
+    pub keys_reading: &'static [Key],
     pub keys_actions: &'static [Key],
     /// On a saved preset.
     pub keys_saved: &'static [Key],
@@ -241,6 +247,7 @@ pub static ENGLISH: Text = Text {
     actions: "Actions",
     selected_files: "Selected files",
     no_actions: "No action for these files yet.",
+    only_opens: "No action for Markdown files. Press Enter to open them.",
     select_first: "Select files to see actions.",
     compress: "Compress",
     compress_to_size: "Compress to a size",
@@ -373,6 +380,7 @@ pub static ENGLISH: Text = Text {
     command_view: "Open in another program",
     opening: "Opening",
     cannot_view: "No program can open this.",
+    document_too_large: "larger than 300 KB. Press v to open it outside Ciut.",
     command_hidden: "Show or hide hidden files",
     command_reload: "Read the folder again",
     command_cancel_all: "Cancel all jobs",
@@ -414,6 +422,12 @@ pub static ENGLISH: Text = Text {
         ("/", "find action"),
         ("?", "help"),
         ("q", "quit"),
+    ],
+    keys_reading: &[
+        ("Esc", "back"),
+        ("Up/Down", "scroll"),
+        ("Space", "next page"),
+        ("v", "open outside Ciut"),
     ],
     keys_selected: &[
         ("Space", "remove"),
@@ -555,6 +569,7 @@ pub static INDONESIAN: Text = Text {
     actions: "Aksi",
     selected_files: "File terpilih",
     no_actions: "Belum ada aksi untuk file ini.",
+    only_opens: "Tidak ada aksi untuk file Markdown. Tekan Enter untuk membukanya.",
     select_first: "Pilih file untuk melihat aksi.",
     compress: "Kompres",
     compress_to_size: "Kompres ke ukuran tertentu",
@@ -692,6 +707,7 @@ pub static INDONESIAN: Text = Text {
     command_view: "Buka di aplikasi lain",
     opening: "Membuka",
     cannot_view: "Tidak ada aplikasi yang bisa membuka ini.",
+    document_too_large: "lebih dari 300 KB. Tekan v untuk membukanya di luar Ciut.",
     command_hidden: "Tampilkan atau sembunyikan file tersembunyi",
     command_reload: "Baca ulang folder",
     command_cancel_all: "Batalkan semua proses",
@@ -733,6 +749,12 @@ pub static INDONESIAN: Text = Text {
         ("/", "cari"),
         ("?", "bantuan"),
         ("q", "keluar"),
+    ],
+    keys_reading: &[
+        ("Esc", "kembali"),
+        ("Up/Down", "gulir"),
+        ("Space", "halaman berikutnya"),
+        ("v", "buka di luar Ciut"),
     ],
     keys_selected: &[
         ("Space", "lepas"),
@@ -989,6 +1011,7 @@ mod tests {
                 text.keys_folder,
                 text.keys_file,
                 text.keys_selected,
+                text.keys_reading,
                 text.keys_actions,
                 text.keys_saved,
                 text.keys_options,

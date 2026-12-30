@@ -16,6 +16,7 @@ The first version.
   Uses the FFmpeg that you installed.
 - **Downloads:** save video or audio from a URL. Uses the yt-dlp that you
   installed.
+- **Markdown:** read `.md` files in the terminal UI.
 - **Three ways to use it:** a terminal UI, commands for scripts, and a local web
   page with `ciut serve`.
 
