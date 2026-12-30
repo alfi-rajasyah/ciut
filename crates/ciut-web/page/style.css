@@ -44,7 +44,7 @@ footer { margin-top: 3rem; color: var(--soft); font-size: .875rem; max-width: 70
 
 /* Controls */
 
-button, .button, input[type=text], select {
+button, .button, input[type=text], input[type=password], select {
   font: inherit;
   color: inherit;
   min-height: 2.75rem;
@@ -67,7 +67,7 @@ button.quiet:hover { text-decoration: underline }
 button.main { width: 100%; border-color: var(--blue); background: var(--blue); color: var(--on-blue) }
 button.main:hover { filter: brightness(1.1) }
 button:disabled { opacity: .5; cursor: default; filter: none }
-input[type=text] { width: 100% }
+input[type=text], input[type=password] { width: 100% }
 input[type=text][aria-invalid] { border-color: var(--red) }
 input[type=checkbox], input[type=radio] { width: 1.125rem; height: 1.125rem; margin: 0; flex: none; accent-color: var(--blue) }
 :focus-visible, #drop:focus-within { outline: 3px solid var(--blue); outline-offset: 2px }
@@ -119,6 +119,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0 }
 .field .check input { translate: 0 .2rem }
 .field small { display: block; color: var(--soft); font-size: .875rem; line-height: 1.4 }
 #actions { margin-bottom: .5rem }
+#form > .field { margin-bottom: 1rem }
 .field small { font-weight: 400 }
 /* Short choices share a line. */
 .short { display: flex; flex-wrap: wrap; column-gap: 1.25rem }
@@ -178,6 +179,8 @@ h3 { margin: 0; font-size: 1rem; overflow-wrap: anywhere }
 @media (max-width: 44rem) {
   #work { grid-template-columns: minmax(0, 1fr); gap: 1.5rem }
   #files li { flex-wrap: wrap; column-gap: .75rem; row-gap: 0 }
+  #files li:has(.up:not([hidden])) .check { flex-basis: 100% }
+  #files li:has(.up:not([hidden])) .size { margin: 0 auto 0 1.75rem }
   #files .error { order: 1; width: 100%; padding: 0 0 .75rem 1.75rem }
   #results .title h2 { width: 100% }
   #summary { width: 100% }
