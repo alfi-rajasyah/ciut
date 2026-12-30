@@ -8,7 +8,8 @@ All important changes to Ciut are in this file. The format follows
 
 The first version.
 
-- **PDF:** compress, merge, split, organize pages, passwords, and metadata.
+- **PDF:** compress, merge, split, organize pages, convert from and to images,
+  passwords, and metadata.
 - **Images:** compress, resize, convert, crop, rotate, and remove metadata, for
   JPG, PNG, WebP, and AVIF.
 - **Video and audio:** compress, convert, trim, make GIFs, and save the sound.
