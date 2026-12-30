@@ -169,6 +169,9 @@ impl Builder {
         let mut writer = pdf.writer();
         writer.encryption_params(EncryptionParams::R6(params));
         let bytes = writer.write_to_memory().unwrap();
+        // Windows cannot replace the file while qpdf has it open.
+        drop(writer);
+        drop(pdf);
         fs::write(&path, bytes).unwrap();
         (folder, path)
     }
