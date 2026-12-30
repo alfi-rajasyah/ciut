@@ -335,6 +335,10 @@ mod tests {
         shows(&app, &["Open a file or folder", "../photo.jpg"]);
         app.press("enter");
         shows(&app, &["x photo.jpg", "2 selected"]);
+        // It is the same file as in the list.
+        assert!(!app.text().contains(".. ─"), "{}", app.text());
+        app.press("space");
+        shows(&app, &["1 selected"]);
     }
 
     #[test]

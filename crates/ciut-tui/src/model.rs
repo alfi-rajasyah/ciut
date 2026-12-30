@@ -730,7 +730,7 @@ impl Model {
         let mut problem = None;
         for path in paths::parse(text) {
             // Relative to the folder on the screen, not to where Ciut started.
-            let path = self.browser.folder().join(path);
+            let path = paths::clean(self.browser.folder().join(path));
             if path.is_dir() {
                 self.shows_selection = false;
                 let result = self.browser.open(path);
