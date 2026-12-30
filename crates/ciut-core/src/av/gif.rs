@@ -54,8 +54,12 @@ impl Task for ToGif {
         let part = self.range.within(info.duration)?;
         let ffmpeg = Ffmpeg::new(cx, input)?;
         let width = self.width.min(video.width);
+        let deinterlace = video
+            .deinterlace()
+            .map_or(String::new(), |filter| format!("{filter},"));
+        // Viewers show every pixel of a GIF as a square, but `dar` also knows wide pixels.
         let frames = format!(
-            "[0:{}]fps={},scale={width}:-1:flags=lanczos",
+            "[0:{}]{deinterlace}fps={},scale={width}:'max(1,round(ow/dar))':flags=lanczos,setsar=1",
             video.index, self.fps
         );
 
