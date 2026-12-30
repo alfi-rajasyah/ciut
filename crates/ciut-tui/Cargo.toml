@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dependencies]
 ciut-core.workspace = true
+# Finds the right program. On Windows this feature uses the system call, not a shell.
+open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
 opentui.workspace = true
 
 [dev-dependencies]

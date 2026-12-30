@@ -12,12 +12,14 @@ mod params;
 mod paths;
 mod text;
 mod view;
+mod viewer;
 
 use std::{
     cell::Cell,
     env,
     error::Error,
     io::{self, Write},
+    path::Path,
     sync::Arc,
     thread,
 };
@@ -30,7 +32,7 @@ use opentui::prelude::{App, AppOptions, Container, Custom, Widget};
 
 use crate::{
     download::{LookUp, Lookup},
-    model::{Model, Setup},
+    model::{Model, Setup, View},
     view::{Screen, ToolsChecked, app_theme},
 };
 
@@ -53,6 +55,7 @@ pub fn run(mut config: Config, log: Arc<Log>) -> Result<(), Box<dyn Error>> {
         log,
         save_settings: |change| Config::update(|config| change(config)),
         look_up: look_up(&app, inspect),
+        view: view(&app, viewer::open),
     };
     let screen = build(&app, setup)?;
     app.run()?;
@@ -104,6 +107,24 @@ fn look_up(
     })
 }
 
+/// The system has no program for the file or folder.
+struct CannotView;
+
+/// Opens a file or folder in another program, on another thread.
+fn view(app: &App, open: fn(&Path) -> io::Result<()>) -> View {
+    let proxy = app.proxy();
+    Box::new(move |path| {
+        let proxy = proxy.clone();
+        // Nothing waits for this thread, because the program may stay open for hours.
+        thread::spawn(move || {
+            if open(&path).is_err() {
+                // The send fails once the app has quit.
+                let _ = proxy.send(CannotView);
+            }
+        });
+    })
+}
+
 fn build(app: &App, setup: Setup) -> std::io::Result<Custom<Screen>> {
     let screen = Custom::new(app, Screen::new(Model::new(setup)?))
         .grow(1.0)
@@ -123,6 +144,10 @@ fn build(app: &App, setup: Setup) -> std::io::Result<Custom<Screen>> {
         move |_, ToolsChecked(checks)| {
             screen.update(|screen| screen.model.tools_checked(checks.clone()));
         }
+    });
+    app.on_message::<CannotView>({
+        let screen = screen.clone();
+        move |_, CannotView| screen.update(|screen| screen.model.cannot_view())
     });
     app.on_message::<LookedUp>({
         let screen = screen.clone();
@@ -162,6 +187,14 @@ mod tests {
         format!("{name} ")
     }
 
+    /// Records what it opens beside the file, and has no program for JPG images.
+    fn fake_viewer(path: &Path) -> io::Result<()> {
+        if path.extension().is_some_and(|extension| extension == "jpg") {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        fs::write(path.with_extension("opened"), "")
+    }
+
     fn start(folder: &Path) -> TestApp {
         let app = TestApp::new(80, 24);
         let setup = Setup {
@@ -171,6 +204,7 @@ mod tests {
             log: Arc::new(Log::disabled()),
             save_settings: |_| Ok(Config::default()),
             look_up: look_up(&app, fake_inspect),
+            view: view(&app, fake_viewer),
         };
         build(&app, setup).unwrap();
         app
@@ -537,6 +571,40 @@ mod tests {
             ciut_core::pdf::needs_password(&folder.path().join("a-unlocked-protected.pdf"))
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn opens_files_and_results_in_another_program() {
+        let folder = tempfile::tempdir().unwrap();
+        let locked = include_bytes!("../tests/data/locked.pdf");
+        fs::write(folder.path().join("a.pdf"), locked).unwrap();
+        fs::write(folder.path().join("b.jpg"), "x").unwrap();
+        let app = start(folder.path());
+        let opened = |name: &str| {
+            let path = folder.path().join(name).with_extension("opened");
+            assert!(app.wait_until(Duration::from_secs(10), || path.exists()));
+        };
+        app.press("end");
+        app.press("v");
+        wait_for(&app, "No program can open this");
+        app.press("up");
+        app.press("v");
+        shows(&app, &["Opening a.pdf"]);
+        opened("a.pdf");
+
+        app.press("/");
+        app.type_text("remove the password");
+        app.press("enter");
+        app.type_text("rahasia");
+        app.press("enter");
+        wait_for(&app, "done  a-unlocked.pdf");
+        shows(&app, &["v open"]);
+        app.press("v");
+        opened("a-unlocked.pdf");
+
+        fs::remove_file(folder.path().join("a-unlocked.pdf")).unwrap();
+        app.press("v");
+        shows(&app, &["Not found: a-unlocked.pdf"]);
     }
 
     #[test]
