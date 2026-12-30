@@ -544,6 +544,7 @@ impl Screen {
             Focus::Queue if model.jobs.current().is_some_and(Item::can_retry) => {
                 model.text.keys_retry
             }
+            Focus::Queue if model.viewable().is_some() => model.text.keys_done,
             Focus::Queue => model.text.keys_queue,
         };
         self.keys(painter, area.x + 1, area.y, keys);

@@ -1,6 +1,10 @@
 //! What the screen shows and how it reacts to the user. It draws nothing.
 
-use std::{io, path::PathBuf, sync::Arc};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use ciut_core::{
     Config, ConfigError, Event, FileKind, Log, Preset, Queue, SavedPreset, Theme, ToolCheck,
@@ -76,6 +80,9 @@ pub struct Find {
 /// Changes settings in the configuration file. Tests use another function.
 pub type SaveSettings = fn(&dyn Fn(&mut Config)) -> Result<Config, ConfigError>;
 
+/// Opens a file or folder in another program, and calls [`Model::cannot_view`] if that fails.
+pub type View = Box<dyn Fn(PathBuf)>;
+
 pub struct Setup {
     pub folder: PathBuf,
     pub config: Config,
@@ -83,6 +90,7 @@ pub struct Setup {
     pub log: Arc<Log>,
     pub save_settings: SaveSettings,
     pub look_up: LookUp,
+    pub view: View,
 }
 
 pub struct Model {
@@ -90,6 +98,7 @@ pub struct Model {
     pub theme: Theme,
     save_settings: SaveSettings,
     look_up: LookUp,
+    view: View,
     /// Number of lookups so far, so that an old answer does not count as a new one.
     lookups: u64,
     /// Whether the user has seen that not every download is allowed.
@@ -122,6 +131,7 @@ impl Model {
             theme: config.theme,
             save_settings: setup.save_settings,
             look_up: setup.look_up,
+            view: setup.view,
             lookups: 0,
             reminder_seen: config.download_reminder_seen,
             browser: Browser::new(setup.folder)?,
@@ -226,7 +236,13 @@ impl Model {
     pub fn key(&mut self, key: &KeyEvent) {
         self.notice = None;
         match &mut self.overlay {
-            Some(Overlay::Help | Overlay::Details | Overlay::Doctor(_)) => self.overlay = None,
+            Some(Overlay::Details) => {
+                self.overlay = None;
+                if key.code == KeyCode::Char('v') {
+                    self.view_current();
+                }
+            }
+            Some(Overlay::Help | Overlay::Doctor(_)) => self.overlay = None,
             Some(Overlay::Confirm(question)) => {
                 let question = question.clone();
                 match key.code {
@@ -368,6 +384,7 @@ impl Model {
             KeyCode::End => self.move_cursor(isize::MAX),
             KeyCode::Char('o') => self.overlay = Some(Overlay::OpenPath(LineEdit::default())),
             KeyCode::Char('d') => self.command(Command::Download),
+            KeyCode::Char('v') => self.view_current(),
             KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
             KeyCode::Char('/') => self.overlay = Some(Overlay::Find(Find::default())),
             KeyCode::Char('q') => self.request_quit(),
@@ -523,6 +540,7 @@ impl Model {
                 self.focus = Focus::Files;
             }
             Command::Open => self.overlay = Some(Overlay::OpenPath(LineEdit::default())),
+            Command::View => self.view_current(),
             Command::ToggleHidden => self.browser.toggle_hidden(),
             Command::CancelAll => self.jobs.cancel_all(),
             Command::ClearFinished => self.jobs.clear_finished(),
@@ -566,6 +584,48 @@ impl Model {
                 is_error: true,
             });
         }
+    }
+
+    /// What `v` opens: a result in the queue, or else what is under the cursor of the file list.
+    pub fn viewable(&self) -> Option<&Path> {
+        if self.focus == Focus::Queue {
+            self.jobs.current()?.result()
+        } else if self.shows_selection {
+            let file = self.selection.get(self.selection_cursor)?;
+            Some(&file.path)
+        } else {
+            match self.browser.current()? {
+                Entry::Parent => self.browser.folder().parent(),
+                Entry::Folder(path) => Some(path),
+                Entry::File(file) => Some(&file.path),
+            }
+        }
+    }
+
+    fn view_current(&mut self) {
+        let Some(path) = self.viewable().map(Path::to_owned) else {
+            return;
+        };
+        let name = browser::name(&path);
+        let exists = path.exists();
+        self.notice = Some(Notice {
+            text: if exists {
+                format!("{} {name}", self.text.opening)
+            } else {
+                format!("{}: {name}", self.text.not_found)
+            },
+            is_error: !exists,
+        });
+        if exists {
+            (self.view)(path);
+        }
+    }
+
+    pub fn cannot_view(&mut self) {
+        self.notice = Some(Notice {
+            text: self.text.cannot_view.into(),
+            is_error: true,
+        });
     }
 
     fn request_quit(&mut self) {

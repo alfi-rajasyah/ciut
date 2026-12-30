@@ -75,6 +75,18 @@ impl Item {
         )
     }
 
+    /// The result, or the folder of several results.
+    pub fn result(&self) -> Option<&Path> {
+        let State::Finished(Outcome::Done(report)) = &self.state else {
+            return None;
+        };
+        match &report.outputs[..] {
+            [output] => Some(&output.path),
+            [first, ..] => first.path.parent(),
+            [] => None,
+        }
+    }
+
     /// A download that stopped continues where it was.
     pub fn can_retry(&self) -> bool {
         let stopped = matches!(
