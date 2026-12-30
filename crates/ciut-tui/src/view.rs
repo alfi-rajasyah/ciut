@@ -470,6 +470,7 @@ impl Screen {
             }
         }
         for warning in &item.warnings {
+            let warning = (text.warning_text)(warning);
             parts.push((format!("{}: {warning}", text.warning), self.styles.base));
         }
         let width = layout.width - 8;
