@@ -25,6 +25,10 @@ struct Client {
 
 impl Client {
     fn start(change: impl FnOnce(&mut WebConfig)) -> Self {
+        Self::with_downloads(change, false)
+    }
+
+    fn with_downloads(change: impl FnOnce(&mut WebConfig), allow_download: bool) -> Self {
         let mut limits = WebConfig::default();
         change(&mut limits);
         let options = Options {
@@ -33,6 +37,7 @@ impl Client {
             limits,
             preset: Preset::Balanced,
             language: Language::English,
+            allow_download,
         };
         let server = Server::bind(options, Arc::new(Log::disabled())).unwrap();
         let url = server.url();
@@ -487,4 +492,68 @@ fn edits_images() {
         let picture = image::load_from_memory(&result).unwrap();
         assert_eq!((picture.width(), picture.height()), size);
     }
+}
+
+fn new_download(change: Value) -> Vec<u8> {
+    let mut download = json!({
+        "title": "Clip",
+        "source": { "url": "http://127.0.0.1:1/clip", "item": null },
+        "format": "mp4",
+    });
+    let values = download.as_object_mut().unwrap();
+    values.extend(change.as_object().unwrap().clone());
+    download.to_string().into_bytes()
+}
+
+#[test]
+fn downloads_are_off_by_default() {
+    let client = Client::start(|_| {});
+    assert_eq!(client.state()["downloads"], false);
+    let address = br#"{ "url": "https://example.com/" }"#;
+    for answer in [
+        client.post("/api/look-up", address),
+        client.post("/api/downloads", &new_download(json!({}))),
+    ] {
+        assert_eq!(
+            (answer.0, &answer.1["code"]),
+            (403, &json!("downloads_off"))
+        );
+    }
+}
+
+#[test]
+fn checks_the_options_of_a_download() {
+    let client = Client::with_downloads(|_| {}, true);
+    assert_eq!(client.state()["downloads"], true);
+    let (_, answer) = client.post("/api/look-up", br#"{ "url": "file:///etc/passwd" }"#);
+    assert_eq!(answer["code"], "download_invalid_url");
+    for (change, code) in [
+        (json!({ "source": { "url": "x" } }), "download_invalid_url"),
+        (json!({ "format": "exe" }), "invalid_options"),
+        (json!({ "subtitles": "../en" }), "invalid_options"),
+        (json!({ "compress": "tiny" }), "invalid_options"),
+        (
+            json!({ "format": "webm", "thumbnail": "embedded" }),
+            "invalid_options",
+        ),
+    ] {
+        let (_, answer) = client.post("/api/downloads", &new_download(change));
+        assert_eq!(answer["code"], code);
+    }
+}
+
+#[test]
+#[ignore = "needs yt-dlp and FFmpeg"]
+fn downloads_stay_away_from_this_computer() {
+    let client = Client::with_downloads(|_| {}, true);
+    // The page itself is a good target, because it listens there.
+    let address = json!({ "url": client.url("/") }).to_string();
+    let (_, answer) = client.post("/api/look-up", address.as_bytes());
+    assert_eq!(answer["code"], "download_not_public", "{answer}");
+    let download = new_download(json!({ "source": { "url": client.url("/") } }));
+    assert_eq!(client.post("/api/downloads", &download).0, 200);
+    let state = client.wait_until_finished();
+    let job = &state["jobs"][0];
+    assert_eq!(job["name"], "Clip");
+    assert_eq!(job["error"]["code"], "download_not_public", "{state}");
 }
