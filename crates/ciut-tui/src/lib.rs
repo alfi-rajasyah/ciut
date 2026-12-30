@@ -3,6 +3,7 @@
 mod actions;
 mod browser;
 mod commands;
+mod document;
 mod download;
 mod jobs;
 mod layout;
@@ -15,11 +16,12 @@ mod view;
 mod viewer;
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     env,
     error::Error,
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     thread,
 };
@@ -28,11 +30,12 @@ use ciut_core::{
     CancelToken, Config, Event, Log, Queue, Theme,
     download::{DownloadUrl, Found, inspect},
 };
-use opentui::prelude::{App, AppOptions, Container, Custom, Widget};
+use opentui::prelude::{App, AppOptions, Container, Custom, ScrollAction, Widget};
 
 use crate::{
+    document::{Document, Page, Problem},
     download::{LookUp, Lookup},
-    model::{Model, Setup, View},
+    model::{Model, ReadDocument, Setup, View},
     view::{Screen, ToolsChecked, app_theme},
 };
 
@@ -56,6 +59,7 @@ pub fn run(mut config: Config, log: Arc<Log>) -> Result<(), Box<dyn Error>> {
         save_settings: |change| Config::update(|config| change(config)),
         look_up: look_up(&app, inspect),
         view: view(&app, viewer::open),
+        read_document: read_document(&app),
     };
     let screen = build(&app, setup)?;
     app.run()?;
@@ -125,12 +129,68 @@ fn view(app: &App, open: fn(&Path) -> io::Result<()>) -> View {
     })
 }
 
+/// What is in a Markdown file, or why Ciut cannot show it.
+struct DocumentRead(PathBuf, Result<Document, Problem>);
+
+/// Reads a Markdown file on another thread, because the file can be on a slow drive.
+fn read_document(app: &App) -> ReadDocument {
+    let proxy = app.proxy();
+    Box::new(move |path| {
+        let proxy = proxy.clone();
+        thread::spawn(move || {
+            let result = Document::read(&path);
+            // The send fails once the app has quit.
+            let _ = proxy.send(DocumentRead(path, result));
+        });
+    })
+}
+
+/// The page over the screen, if there is one.
+type OpenPage = Rc<RefCell<Option<Page>>>;
+
+fn open_page(app: &App, screen: &Custom<Screen>, open: &OpenPage, document: &Document) {
+    // The user can press Enter again before the page opens.
+    if open.borrow().is_some() {
+        return;
+    }
+    let page = screen.with(|screen| {
+        let model = &screen.model;
+        Page::new(app, document, model.text, model.theme)
+    });
+    page.scroll.bind("space", ScrollAction::PageDown).on_key({
+        let (screen, open) = (screen.clone(), open.clone());
+        move |cx, key| {
+            if key.matches("escape") || key.matches("q") {
+                let page = open.borrow_mut().take();
+                if let Some(page) = page {
+                    page.close();
+                    screen.update(|screen| screen.model.notice = None);
+                    screen.visible(true).focus();
+                }
+                cx.prevent_default();
+            } else if let Some(page) = &*open.borrow() {
+                screen.update(|screen| {
+                    screen.model.notice = None;
+                    if key.matches("v") {
+                        screen.model.view(page.path.clone());
+                    }
+                    page.show_notice(screen.model.notice.as_ref());
+                });
+            }
+        }
+    });
+    screen.visible(false);
+    page.open(app);
+    *open.borrow_mut() = Some(page);
+}
+
 fn build(app: &App, setup: Setup) -> std::io::Result<Custom<Screen>> {
     let screen = Custom::new(app, Screen::new(Model::new(setup)?))
         .grow(1.0)
         .focusable(true);
     app.root().add(&screen);
     screen.focus();
+    let open = OpenPage::default();
     app.on_message::<Message>({
         let screen = screen.clone();
         move |_, Message(event)| {
@@ -147,7 +207,24 @@ fn build(app: &App, setup: Setup) -> std::io::Result<Custom<Screen>> {
     });
     app.on_message::<CannotView>({
         let screen = screen.clone();
-        move |_, CannotView| screen.update(|screen| screen.model.cannot_view())
+        let open = open.clone();
+        move |_, CannotView| {
+            screen.update(|screen| {
+                screen.model.cannot_view();
+                if let Some(page) = &*open.borrow() {
+                    page.show_notice(screen.model.notice.as_ref());
+                }
+            });
+        }
+    });
+    app.on_message::<DocumentRead>({
+        let screen = screen.clone();
+        move |cx, DocumentRead(path, result)| match result {
+            Ok(document) => open_page(cx.app(), &screen, &open, document),
+            Err(problem) => {
+                screen.update(|screen| screen.model.cannot_read(path, problem));
+            }
+        }
     });
     app.on_message::<LookedUp>({
         let screen = screen.clone();
@@ -205,6 +282,7 @@ mod tests {
             save_settings: |_| Ok(Config::default()),
             look_up: look_up(&app, fake_inspect),
             view: view(&app, fake_viewer),
+            read_document: read_document(&app),
         };
         build(&app, setup).unwrap();
         app
@@ -625,9 +703,13 @@ mod tests {
     }
 
     #[test]
-    fn only_opens_markdown_files() {
+    fn shows_markdown_files() {
         let folder = tempfile::tempdir().unwrap();
-        fs::write(folder.path().join("a.md"), "# Notes").unwrap();
+        let text = format!(
+            "# Notes\n\nSome **bold** text.\n\n{}The end",
+            "- item\n".repeat(40)
+        );
+        fs::write(folder.path().join("a.md"), &text).unwrap();
         image::RgbImage::new(40, 30)
             .save(folder.path().join("b.png"))
             .unwrap();
@@ -644,14 +726,32 @@ mod tests {
             shows(&app, &["No action for Markdown files", "No files selected"]);
         }
         app.press("enter");
+        wait_for(&app, "Some bold text.");
+        shows(&app, &["─ a.md ─", "- item", "Esc back"]);
+        assert!(!app.text().contains("The end"));
+        app.press("end");
+        shows(&app, &["The end"]);
+        app.press("home");
+        shows(&app, &["Some bold text."]);
+        app.press("v");
+        shows(&app, &["Opening a.md"]);
         let copy = folder.path().join("a.opened");
         assert!(app.wait_until(Duration::from_secs(10), || copy.exists()));
+        app.press("escape");
+        shows(&app, &["Select files, then", "Space select"]);
+        // The keyboard works again, and so does the page.
+        app.press("enter");
+        wait_for(&app, "Some bold text.");
+        app.press("q");
         app.press("a");
         shows(&app, &["1 selected"]);
         // With a selection, the action uses it, wherever the cursor is.
         app.press("r");
         wait_for(&app, "1/1 finished");
-        assert_eq!(fs::read(folder.path().join("a.md")).unwrap(), b"# Notes");
+        assert_eq!(
+            fs::read(folder.path().join("a.md")).unwrap(),
+            text.as_bytes()
+        );
     }
 
     #[test]
