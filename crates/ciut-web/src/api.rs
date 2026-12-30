@@ -15,13 +15,14 @@ use axum::{
     },
     routing::{delete, get, post},
 };
+use ciut_core::pdf::Password;
 use futures_util::{StreamExt, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{fs::File, io::AsyncWriteExt, time::timeout};
 use tokio_util::io::ReaderStream;
 
-use crate::{access, action::Action, error::Refused, store::App, zip};
+use crate::{access, action::Action, download::NewDownload, error::Refused, store::App, zip};
 
 /// An upload that sends nothing for this long has ended, for example because the Wi-Fi is gone.
 const UPLOAD_SILENCE: Duration = Duration::from_secs(60);
@@ -60,16 +61,33 @@ pub fn router(app: Arc<App>) -> Router {
             ),
         )
         .route(
+            "/common.js",
+            asset(
+                "text/javascript; charset=utf-8",
+                include_str!("../page/common.js"),
+            ),
+        )
+        .route(
+            "/download.js",
+            asset(
+                "text/javascript; charset=utf-8",
+                include_str!("../page/download.js"),
+            ),
+        )
+        .route(
             "/icon.svg",
             asset("image/svg+xml", include_str!("../page/icon.svg")),
         )
         .route("/api/events", get(events))
         .route("/api/files", post(upload))
         .route("/api/files/{id}", delete(remove_file))
+        .route("/api/look-up", post(look_up))
+        .route("/api/downloads", post(create_download))
         .route("/api/jobs", post(create_job))
         .route("/api/jobs/{id}", delete(remove_job))
         .route("/api/jobs/{id}/cancel", post(cancel_job))
         .route("/api/jobs/{id}/results/{index}", get(download))
+        .route("/api/jobs/{id}/results.zip", get(download_job))
         .route("/api/results.zip", get(download_all))
         .fallback(|| async { Refused::not_found() })
         .layer(middleware::from_fn_with_state(
@@ -124,7 +142,10 @@ async fn upload(
     }
     file.flush().await?;
     drop(file);
-    Ok(Json(json!({ "id": incoming.finish()? })))
+    let id = tokio::task::spawn_blocking(move || incoming.finish())
+        .await
+        .map_err(|_| ciut_core::Error::Crashed)??;
+    Ok(Json(json!({ "id": id })))
 }
 
 async fn remove_file(State(app): Shared, Path(id): Path<u64>) -> Result<StatusCode> {
@@ -134,13 +155,34 @@ async fn remove_file(State(app): Shared, Path(id): Path<u64>) -> Result<StatusCo
 
 #[derive(Deserialize)]
 struct NewJob {
-    file: u64,
+    files: Vec<u64>,
+    /// Opens protected PDFs.
+    password: Option<String>,
     #[serde(flatten)]
     action: Action,
 }
 
 async fn create_job(State(app): Shared, Json(new): Json<NewJob>) -> Result<Json<Value>> {
-    let id = app.create_job(new.file, &new.action)?;
+    let password = new
+        .password
+        .filter(|text| !text.is_empty())
+        .map(Password::new);
+    let id = app.create_job(new.files, &new.action, password)?;
+    Ok(Json(json!({ "id": id })))
+}
+
+#[derive(Deserialize)]
+struct Address {
+    url: String,
+}
+
+/// Tells what is at an address. This can take many seconds.
+async fn look_up(State(app): Shared, Json(Address { url }): Json<Address>) -> Result<Json<Value>> {
+    Ok(Json(app.look_up()?.run(&url).await?))
+}
+
+async fn create_download(State(app): Shared, Json(new): Json<NewDownload>) -> Result<Json<Value>> {
+    let id = app.create_download(&new)?;
     Ok(Json(json!({ "id": id })))
 }
 
@@ -171,14 +213,22 @@ async fn download(State(app): Shared, Path((id, index)): Path<(u64, usize)>) -> 
 }
 
 async fn download_all(State(app): Shared) -> Result<Response> {
-    let files = app.results();
+    archive("ciut.zip", app.results(None))
+}
+
+async fn download_job(State(app): Shared, Path(id): Path<u64>) -> Result<Response> {
+    let name = app.archive_name(id)?;
+    archive(&name, app.results(Some(id)))
+}
+
+fn archive(name: &str, files: Vec<(String, PathBuf)>) -> Result<Response> {
     if files.is_empty() {
         return Err(Refused::not_found());
     }
     Ok((
         [
             (CONTENT_TYPE, "application/zip".to_owned()),
-            (CONTENT_DISPOSITION, attachment("ciut.zip")),
+            (CONTENT_DISPOSITION, attachment(name)),
         ],
         zip::body(files),
     )

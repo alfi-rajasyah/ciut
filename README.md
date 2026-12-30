@@ -7,7 +7,7 @@ Linux, macOS, and Windows. Files are processed on your own computer. *Ciut*
 means "to shrink" in Indonesian.
 
 > **Status:** early development, with no release yet. Images, video, audio, and
-> downloads work from the command line. PDFs cannot be converted yet.
+> downloads work from the command line, and so do PDFs.
 
 ## Install
 
@@ -55,6 +55,8 @@ ciut pages book.pdf --delete 2,5-7            # or --keep 3,1-2, --rotate 90:1-3
 ciut lock contract.pdf                        # asks for a password, --no-print, --no-copy
 ciut unlock contract.pdf
 ciut metadata book.pdf                        # shows it, or changes it with --title
+ciut convert scan1.jpg scan2.jpg --to pdf     # saves one PDF, scan1.pdf
+ciut convert book.pdf --to png --pages 1-3    # saves book-page-01.png and so on
 ciut compress talk.mp4 --codec h265           # h264, h265, or av1
 ciut convert talk.mov --to mp4                # saves talk.mp4
 ciut trim talk.mp4 --from 1:30 --to 2:00      # saves talk-trimmed.mp4
@@ -64,6 +66,7 @@ ciut download URL --info                      # shows what is available
 ciut download URL --quality 1080p             # or --audio-only
 ciut download URL --compress                  # saves only the smaller file
 ciut serve                                    # opens Ciut in your browser
+ciut serve --allow-download                   # the page can download videos too
 ciut doctor                                   # checks FFmpeg and yt-dlp
 ```
 

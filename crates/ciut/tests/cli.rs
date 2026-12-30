@@ -381,6 +381,54 @@ fn merges_splits_and_changes_pdfs() {
 }
 
 #[test]
+fn converts_between_images_and_pdf() {
+    let sandbox = Sandbox::new();
+    sandbox.write("one.jpg", &jpg());
+    sandbox.write("two.png", &png());
+    let run = |args: &[&str]| code(&sandbox.ciut(&[&["convert"], args].concat()));
+
+    let images = ["one.jpg", "two.png", "--to", "pdf"];
+    assert_eq!(
+        run(&[&images[..], &["--orientation", "landscape"]].concat()),
+        0
+    );
+    assert_eq!(rotations(&sandbox.path("one.pdf"), "").len(), 2);
+    assert_eq!(
+        run(&[&images[..], &["-o", "two.pdf", "--margin", "10"]].concat()),
+        0
+    );
+    assert_eq!(run(&[&images[..], &["--margin", "200"]].concat()), 4);
+
+    assert_eq!(run(&["one.pdf", "--to", "jpg", "--dpi", "72"]), 0);
+    for page in ["one-page-1.jpg", "one-page-2.jpg"] {
+        let page = image::open(sandbox.path(page)).unwrap();
+        assert_eq!((page.width(), page.height()), (842, 595));
+    }
+    let png = ["one.pdf", "--to", "png", "-o", "page.png"];
+    assert_eq!(run(&png), 4);
+    assert_eq!(run(&[&png[..], &["--pages", "2"]].concat()), 0);
+    assert!(image::open(sandbox.path("page.png")).is_ok());
+
+    sandbox.write("locked.pdf", &locked_pdf(1, "secret"));
+    let args = ["convert", "locked.pdf", "--to", "png", "--password-stdin"];
+    assert_eq!(code(&sandbox.ciut_with_stdin(&args, "secret")), 0);
+
+    // Options that would do nothing are an error.
+    for args in [
+        &["one.pdf", "--to", "webp"][..],
+        &["one.pdf", "--to", "pdf"],
+        &["one.pdf", "--to", "png", "--margin", "1"],
+        &["one.pdf", "--to", "png", "--lossless"],
+        &["one.jpg", "--to", "png", "--dpi", "72"],
+        &["one.jpg", "--to", "pdf", "--pages", "1"],
+        &["one.jpg", "--to", "pdf", "--preset", "max"],
+    ] {
+        assert_eq!(run(args), 4, "{args:?}");
+    }
+    assert_eq!(run(&["one.jpg", "--to", "pdf", "--paper", "b5"]), 2);
+}
+
+#[test]
 fn pdf_commands_check_their_options_first() {
     let sandbox = Sandbox::new();
     for args in [

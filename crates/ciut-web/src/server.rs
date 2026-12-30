@@ -23,6 +23,8 @@ pub struct Options {
     pub preset: Preset,
     /// The language of the page, until the user chooses another one.
     pub language: Language,
+    /// Lets everyone with the token use the internet connection of this computer.
+    pub allow_download: bool,
 }
 
 /// Stops a running server from another thread.
@@ -54,6 +56,7 @@ impl Server {
             options.limits,
             options.preset,
             options.language,
+            options.allow_download,
             log,
         );
         Ok(Self {
