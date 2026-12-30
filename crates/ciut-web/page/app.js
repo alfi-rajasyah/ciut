@@ -43,8 +43,20 @@ const FIELDS = {
     { name: "allow_copy", choices: [true, false] },
   ],
   "unlock-pdf": [],
+  "to-images": [
+    { name: "image_pages", example: "1-3,8" },
+    { name: "format", choices: ["jpg", "png"] },
+    { name: "dpi", choices: ["150", "72", "300", "600"] },
+  ],
+  "to-pdf": [
+    { name: "paper", choices: ["a4", "image", "a3", "a5", "letter", "legal"] },
+    { name: "orientation", choices: ["auto", "portrait", "landscape"] },
+    { name: "margin", choices: ["0", "5", "10", "20"] },
+  ],
   "remove-metadata": [],
 };
+/** All files become one result. */
+const JOINS = ["merge-pdf", "to-pdf"];
 const PARALLEL_UPLOADS = 2;
 
 /** What the server knows, from its last event. */
@@ -185,7 +197,7 @@ $("form").onsubmit = async (event) => {
   // The next click must not run the same files again.
   for (const file of files) unselected.add(file.id);
   const ids = files.map((file) => file.id);
-  const groups = action === "merge-pdf" ? [ids] : ids.map((id) => [id]);
+  const groups = JOINS.includes(action) ? [ids] : ids.map((id) => [id]);
   const jobs = groups.map((group) => ({ files: group, ...options }));
   const left = [...groups];
   await createJobs("/api/jobs", jobs, () => left.shift()).then(forgetPasswords, (error) => {
@@ -347,7 +359,7 @@ function createFile(first) {
     state.classList.toggle("error", Boolean(file.error));
     state.textContent =
       file.error ? errorText(file.error) : file.file ? text.sending(file.percent) : formatSize(file.bytes);
-    up.hidden = Boolean(file.file) || currentAction() !== "merge-pdf";
+    up.hidden = Boolean(file.file) || !JOINS.includes(currentAction()) || server.files.length < 2;
     up.disabled = order[0] === file.id;
     remove.disabled = server.jobs.some((job) => job.files.includes(file.id) && !isFinished(job));
     remove.onclick = () => removeFile(file);
@@ -425,7 +437,7 @@ function createField(action, { name, choices, example, secret }) {
     return make("label", { className: "check" }, radio, description);
   });
   // Long descriptions need a line each.
-  const className = choices.some((choice) => text.choices[name]?.[choice][1]) ? "field" : "field short";
+  const className = choices.some((choice) => text.choices[name]?.[choice]?.[1]) ? "field" : "field short";
   return make("fieldset", { className }, make("legend", {}, label), ...options);
 }
 
@@ -483,7 +495,7 @@ function createJobRow() {
     buttons.replaceChildren(...jobButtons(job));
     if (isFinished(job)) {
       for (const warning of job.warnings) {
-        row.append(make("p", { className: "warning" }, `${text.warning}: ${warning}`));
+        row.append(make("p", { className: "warning" }, `${text.warning}: ${text.warnings?.[warning] ?? warning}`));
       }
     }
   };

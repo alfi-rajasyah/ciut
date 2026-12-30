@@ -10,7 +10,10 @@ use ciut_core::{
     compress,
     image::Edit,
     parse_size,
-    pdf::{self, Merge, Organize, Pages, Password, Protect, Split, SplitBy, StripMetadata, Unlock},
+    pdf::{
+        self, FromImages, Merge, Organize, Pages, Password, Protect, Split, SplitBy, StripMetadata,
+        ToImages, Unlock,
+    },
 };
 use serde::Deserialize;
 
@@ -82,6 +85,36 @@ pub enum Action {
         allow_copy: bool,
     },
     UnlockPdf,
+    ToImages {
+        /// Empty for all pages.
+        image_pages: String,
+        format: String,
+        dpi: String,
+    },
+    ToPdf {
+        paper: Paper,
+        orientation: Orientation,
+        margin: String,
+    },
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Paper {
+    A4,
+    Image,
+    A3,
+    A5,
+    Letter,
+    Legal,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Orientation {
+    Auto,
+    Portrait,
+    Landscape,
 }
 
 impl Action {
@@ -119,6 +152,8 @@ impl Action {
             ("rotate-pages", is_pdf),
             ("lock-pdf", is_pdf),
             ("unlock-pdf", is_pdf),
+            ("to-images", is_pdf),
+            ("to-pdf", is_image),
         ]
         .into_iter()
         .filter_map(|(name, works)| works.then_some(name))
@@ -144,6 +179,8 @@ impl Action {
             Self::KeepPages { .. } | Self::DeletePages { .. } | Self::RotatePages { .. } => "pages",
             Self::LockPdf { .. } => "lock",
             Self::UnlockPdf => "unlock",
+            Self::ToImages { .. } => "to-images",
+            Self::ToPdf { .. } => "to-pdf",
         }
     }
 
@@ -161,6 +198,37 @@ impl Action {
             // A file without a password ignores it.
             let passwords = vec![password; inputs.len()];
             return Ok(Merge { passwords }.job(inputs, destination));
+        }
+        if let Self::ToPdf {
+            paper,
+            orientation,
+            margin,
+        } = self
+        {
+            let is_image = |input: &PathBuf| {
+                let job = Edit::default().job(input.clone(), Destination::BesideInput);
+                job.is_ok()
+            };
+            if inputs.is_empty() || !inputs.iter().all(is_image) {
+                return Err(invalid("invalid_options", "choose images"));
+            }
+            let task = FromImages {
+                paper: match paper {
+                    Paper::A4 => pdf::Paper::A4,
+                    Paper::Image => pdf::Paper::Image,
+                    Paper::A3 => pdf::Paper::A3,
+                    Paper::A5 => pdf::Paper::A5,
+                    Paper::Letter => pdf::Paper::Letter,
+                    Paper::Legal => pdf::Paper::Legal,
+                },
+                orientation: match orientation {
+                    Orientation::Auto => pdf::Orientation::Auto,
+                    Orientation::Portrait => pdf::Orientation::Portrait,
+                    Orientation::Landscape => pdf::Orientation::Landscape,
+                },
+                margin: f64::from(choice::<u8>(margin)?),
+            };
+            return Ok(task.job(inputs, destination));
         }
         let input = match (inputs.pop(), inputs.is_empty()) {
             (Some(input), true) => input,
@@ -269,6 +337,24 @@ impl Action {
                 let password =
                     password.ok_or_else(|| invalid("no_password", "enter a password"))?;
                 return Ok(Unlock { password }.job(input, destination));
+            }
+            Self::ToImages {
+                image_pages,
+                format,
+                dpi,
+            } => {
+                let pages = match image_pages.trim() {
+                    "" => None,
+                    text => Some(pages(text)?),
+                };
+                let task = ToImages {
+                    pages,
+                    format: choice(format)?,
+                    dpi: choice(dpi)?,
+                    password,
+                    ..ToImages::default()
+                };
+                return Ok(task.job(input, destination));
             }
             Self::KeepPages { pages } => pdf::Edit::Keep(self::pages(pages)?),
             Self::DeletePages { pages } => pdf::Edit::Delete(self::pages(pages)?),

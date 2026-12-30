@@ -253,7 +253,8 @@ fn compresses_and_downloads() {
             "convert-image",
             "rotate",
             "crop",
-            "remove-metadata"
+            "remove-metadata",
+            "to-pdf"
         ])
     );
 
@@ -636,6 +637,18 @@ fn edits_documents() {
     ] {
         assert_eq!(run(&[first], options), json!(["a-edited.pdf"]));
     }
+    let images = |pages| json!({ "action": "to-images", "image_pages": pages, "format": "png", "dpi": "72" });
+    let names = run(&[first], images(""));
+    assert_eq!(
+        names,
+        json!(["a-page-1.png", "a-page-2.png", "a-page-3.png"])
+    );
+    assert_eq!(run(&[first], images("2")), json!(["a-page-2.png"]));
+    let photo = client.upload("c.jpg", &photo(50, ImageFormat::Jpeg));
+    let to_pdf = json!({ "action": "to-pdf", "paper": "a4", "orientation": "auto", "margin": "5" });
+    let names = run(&[photo, photo], to_pdf.clone());
+    assert_eq!(names.as_array().unwrap().len(), 1, "{names}");
+    assert_eq!(run(&[photo, first], to_pdf), "invalid_options");
     // Two files need two jobs, unless the action joins them.
     let options = json!({ "action": "delete-pages", "pages": "2" });
     assert_eq!(run(&[first, second], options), "invalid_options");
