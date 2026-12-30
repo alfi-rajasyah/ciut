@@ -415,7 +415,7 @@ mod tests {
         app.press("f");
         app.press("a");
         shows(&app, &["2 selected", "Compress", "(o) Balanced"]);
-        app.press("enter");
+        app.press("r");
         wait_for(&app, "2/2 finished, 1 failed");
         shows(&app, &["% saved", "failed", "big-compressed.png"]);
         assert_eq!(fs::read(&png).unwrap(), data, "the original is unchanged");
@@ -425,7 +425,7 @@ mod tests {
         shows(&app, &["Saved as: "]);
         app.press("escape");
         app.press("c");
-        shows(&app, &["Select files, then press Enter"]);
+        shows(&app, &["Select files, then press r"]);
     }
 
     #[test]
@@ -438,13 +438,13 @@ mod tests {
         app.press("end");
         app.press("space");
         shows(&app, &["[x] Replace the original files"]);
-        app.press("enter");
-        app.press("enter");
+        app.press("r");
+        app.press("r");
         app.paste("y");
         shows(&app, &["You cannot undo this.", "Select files, then"]);
         app.press("n");
         shows(&app, &["Select files, then"]);
-        app.press("enter");
+        app.press("r");
         app.press("y");
         wait_for(&app, "1/1 finished");
         shows(&app, &["photo.jpg", "[ ] Replace the original files"]);
@@ -585,11 +585,11 @@ mod tests {
             assert!(app.wait_until(Duration::from_secs(10), || path.exists()));
         };
         app.press("end");
-        app.press("v");
+        app.press("enter");
         wait_for(&app, "No program can open this");
         app.press("up");
-        app.press("v");
-        shows(&app, &["Opening a.pdf"]);
+        app.press("enter");
+        shows(&app, &["Opening a.pdf", "Select files, then"]);
         opened("a.pdf");
 
         app.press("/");
@@ -694,8 +694,8 @@ mod tests {
         app.press("up");
         app.press("space");
         shows(&app, &["2 selected", "No action for these files yet."]);
-        app.press("enter");
-        shows(&app, &["Select files, then press Enter"]);
+        app.press("r");
+        shows(&app, &["Select files, then press r"]);
     }
 
     #[test]
