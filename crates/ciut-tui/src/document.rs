@@ -17,8 +17,8 @@ use crate::{
     view::{Styles, app_theme, clean},
 };
 
-/// Much longer than a document that a person reads. More would make the screen slow.
-const MAX_BYTES: u64 = 2_000_000;
+/// Much longer than most documents. With more, the page takes seconds to open.
+const MAX_BYTES: u64 = 300_000;
 /// Longer lines are hard to read.
 const MAX_WIDTH: u32 = 100;
 
@@ -62,17 +62,30 @@ pub struct Page {
 impl Page {
     pub fn new(app: &App, document: &Document, texts: &Texts, theme: ciut_core::Theme) -> Self {
         let (styles, colors) = (Styles::new(theme), app_theme(theme));
-        let syntax = if theme == ciut_core::Theme::NoColor {
-            SyntaxTheme::new()
+        let (syntax, parts) = if theme == ciut_core::Theme::NoColor {
+            let (text, code_bg) = (colors.foreground, colors.background);
+            let parts = MarkdownColors {
+                text,
+                heading: text,
+                emphasis: text,
+                code: text,
+                code_bg,
+                link: text,
+                quote: text,
+                marker: text,
+                rule: text,
+            };
+            (SyntaxTheme::new(), parts)
         } else {
-            SyntaxTheme::from_theme(&colors)
-        };
-        let markdown = Markdown::new(app)
-            .colors(MarkdownColors {
+            let parts = MarkdownColors {
                 // The default is for a dark background only.
                 code: colors.accent,
                 ..MarkdownColors::from_theme(&colors)
-            })
+            };
+            (SyntaxTheme::from_theme(&colors), parts)
+        };
+        let markdown = Markdown::new(app)
+            .colors(parts)
             .syntax_theme(Arc::new(syntax))
             .max_width(MAX_WIDTH)
             .set_markdown(prepare(&document.text));

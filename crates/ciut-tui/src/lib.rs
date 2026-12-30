@@ -30,11 +30,12 @@ use ciut_core::{
     CancelToken, Config, Event, Log, Queue, Theme,
     download::{DownloadUrl, Found, inspect},
 };
-use opentui::prelude::{App, AppOptions, Container, Custom, ScrollAction, Widget};
+use opentui::prelude::{App, AppOptions, Container, Custom, KeyCode, ScrollAction, Widget};
 
 use crate::{
     document::{Document, Page, Problem},
     download::{LookUp, Lookup},
+    line_edit::command_key,
     model::{Model, ReadDocument, Setup, View},
     view::{Screen, ToolsChecked, app_theme},
 };
@@ -160,7 +161,7 @@ fn open_page(app: &App, screen: &Custom<Screen>, open: &OpenPage, document: &Doc
     page.scroll.bind("space", ScrollAction::PageDown).on_key({
         let (screen, open) = (screen.clone(), open.clone());
         move |cx, key| {
-            if key.matches("escape") || key.matches("q") {
+            if matches!(command_key(key), KeyCode::Escape | KeyCode::Char('q')) {
                 let page = open.borrow_mut().take();
                 if let Some(page) = page {
                     page.close();
@@ -171,7 +172,7 @@ fn open_page(app: &App, screen: &Custom<Screen>, open: &OpenPage, document: &Doc
             } else if let Some(page) = &*open.borrow() {
                 screen.update(|screen| {
                     screen.model.notice = None;
-                    if key.matches("v") {
+                    if command_key(key) == KeyCode::Char('v') {
                         screen.model.view(page.path.clone());
                     }
                     page.show_notice(screen.model.notice.as_ref());
